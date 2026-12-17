@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Eject, Hand, ListMusic, Mic, PanelLeftClose, PanelLeftOpen, Pause, Play, Repeat, Search, Sparkles } from 'lucide-react';
+import { Eject, Hand, ListMusic, Mic, Pause, Play, Repeat, Sparkles } from 'lucide-react';
 import { engine, type DeckId, type DeckSnapshot, type EngineSnapshot } from '../audio/engine';
 import { api, errText, useStore } from '../store/store';
 import { useEngine, useInterval } from '../hooks/hooks';
@@ -429,17 +429,16 @@ export function PerformView() {
 type CheatDeck = ReturnType<typeof useCheatDeck>;
 
 function DecksPage({ snap, deck }: { snap: EngineSnapshot; deck: CheatDeck }) {
-  const [sideOpen, setSideOpen] = useState(() => window.innerWidth >= 1500);
+  const [logOpen, setLogOpen] = useState(false);
   return (
-    <div className="h-full flex min-h-0">
-      {sideOpen && <SidePanel snap={snap} />}
-      <div className="flex-1 min-w-0 flex flex-col gap-2 p-2 overflow-auto">
-        <div className="flex items-center gap-2">
-          <button onClick={() => setSideOpen(!sideOpen)} title="Toggle side panel" className="glass-btn-3d glass-btn-sm px-2 py-1 rounded-lg text-slate-200">
-            {sideOpen ? <PanelLeftClose className="w-3.5 h-3.5" /> : <PanelLeftOpen className="w-3.5 h-3.5" />}
-          </button>
+    <div className="h-full min-h-0 overflow-auto">
+      <div className="min-w-0 flex flex-col gap-2 p-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <SetControls />
           <PerformHeader snap={snap} />
+          <Btn size="xs" active={logOpen} testId="side-LOG" onClick={() => setLogOpen(!logOpen)}>LOG</Btn>
         </div>
+        {logOpen && <div className="flex flex-col h-32 shrink-0"><SideLog /></div>}
         <WaveStrip snap={snap} />
         <div className="grid grid-cols-12 gap-2">
           <DeckPanel id="A" snap={snap} className="col-span-12 lg:col-span-5" />
@@ -651,6 +650,7 @@ function DeckPanel({ id, snap, className }: { id: DeckId; snap: EngineSnapshot; 
         </Btn>
       </div>
       <p className="text-[8px] font-mono text-slate-500 hidden 2xl:block">Tempo changes pitch (no key lock). Tempo sync only; phase is aligned by your ear.</p>
+      <DeckTracks id={id} snap={snap} />
     </section>
   );
 }
@@ -876,75 +876,9 @@ function NextBestRow() {
   );
 }
 
-// ------------------------------------------------------------------ side panel
+// ------------------------------------------------------------------ deck track lists
 
-function SidePanel({ snap }: { snap: EngineSnapshot }) {
-  const [tab, setTab] = useState<'LIB' | 'SET' | 'LOG'>('SET');
-  return (
-    <aside className="w-[300px] shrink-0 border-r border-white/[0.09] bg-[#070B12]/80 backdrop-blur-2xl flex flex-col min-h-0">
-      <div className="grid grid-cols-3 gap-1 p-2 border-b border-white/[0.08]">
-        {(['LIB', 'SET', 'LOG'] as const).map((t) => (
-          <button key={t} data-testid={`side-${t}`} onClick={() => setTab(t)} className={`glass-btn-3d glass-btn-sm py-1 rounded-lg text-[9px] font-display tracking-widest ${tab === t ? 'glass-cat-mixing is-pressed text-white' : 'text-slate-400'}`}>
-            {t}
-          </button>
-        ))}
-      </div>
-      {tab === 'LIB' && <SideLib snap={snap} />}
-      {tab === 'SET' && <SideSet />}
-      {tab === 'LOG' && <SideLog />}
-    </aside>
-  );
-}
-
-function SideLib({ snap }: { snap: EngineSnapshot }) {
-  const tracks = useStore((s) => s.tracks);
-  const [q, setQ] = useState('');
-  const [harmonic, setHarmonic] = useState(false);
-  const liveDeck = usePerform((s) => s.liveDeck);
-  const cur = trackOf(snap.decks[liveDeck].trackId);
-  const list = useMemo(() => {
-    let l = searchTracks(
-      tracks.filter((t) => t.fileStatus === 'ok' && t.playable),
-      q
-    );
-    if (harmonic && cur) l = l.filter((t) => (camelotRelation(cur.key, t.key)?.score ?? 0) >= 0.8 && (tempoRelation(cur.bpm, t.bpm)?.score ?? 0) >= 0.6);
-    return l.slice(0, 300);
-  }, [tracks, q, harmonic, cur]);
-  return (
-    <div className="flex-1 min-h-0 flex flex-col p-2 gap-2">
-      <div className="relative">
-        <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Filter title, 124, 8A…" className="field w-full pl-8" data-testid="side-lib-search" />
-      </div>
-      <Btn size="xs" active={harmonic} cat={harmonic ? 'safety' : undefined} disabled={!cur?.key} onClick={() => setHarmonic(!harmonic)} title="Compatible key and tempo with the live deck">
-        HARMONIC {cur?.key ? `(${cur.key})` : ''}
-      </Btn>
-      <div className="flex-1 min-h-0 overflow-auto space-y-1">
-        {list.map((t) => (
-          <div key={t.id} className="rounded-lg bg-white/[0.03] border border-white/5 px-2 py-1.5">
-            <div className="text-[11px] text-white truncate">{t.title}</div>
-            <div className="flex items-center justify-between gap-1">
-              <span className="text-[9px] font-mono text-slate-400 truncate">
-                {fmtBpm(t)} · {t.key ?? '—'} · {fmtTime(t.durationSec)}
-              </span>
-              <span className="flex gap-1">
-                <Btn size="xs" cat="mixing" testId={`load-A-${t.id}`} onClick={() => void usePerform.getState().loadToDeck('A', t.id)} disabled={engine.deckAudible('A')}>
-                  A
-                </Btn>
-                <Btn size="xs" cat="creative" testId={`load-B-${t.id}`} onClick={() => void usePerform.getState().loadToDeck('B', t.id)} disabled={engine.deckAudible('B')}>
-                  B
-                </Btn>
-              </span>
-            </div>
-          </div>
-        ))}
-        {!list.length && <div className="text-[10px] text-slate-500 p-2">{tracks.length ? 'No matches.' : 'Library is empty.'}</div>}
-      </div>
-    </div>
-  );
-}
-
-function SideSet() {
+function SetControls() {
   const sets = useStore((s) => s.sets);
   const p = usePerform();
   const [targetEnd, setTargetEnd] = useState('');
@@ -955,8 +889,8 @@ function SideSet() {
     if (v) await p.openSet(v, s.name);
   };
   return (
-    <div className="flex-1 min-h-0 flex flex-col p-2 gap-2">
-      <select className="field" value={p.version?.setId ?? ''} onChange={(e) => void open(e.target.value)} data-testid="side-set-select">
+    <div className="flex items-center gap-2 shrink-0">
+      <select className="field w-44" value={p.version?.setId ?? ''} onChange={(e) => void open(e.target.value)} data-testid="side-set-select">
         <option value="">Open a saved set…</option>
         {sets.map((s) => (
           <option key={s.id} value={s.id} disabled={!s.currentVersionId}>
@@ -969,7 +903,7 @@ function SideSet() {
           <span className="label">END AT</span>
           <input
             type="time"
-            className="field flex-1"
+            className="field w-28"
             value={targetEnd}
             onChange={(e) => {
               setTargetEnd(e.target.value);
@@ -984,25 +918,75 @@ function SideSet() {
           />
         </div>
       )}
-      <div className="flex-1 min-h-0 overflow-auto space-y-1">
-        {p.version?.items.map((it, i) => {
-          const t = trackOf(it.trackId);
-          const state = i < p.index ? 'played' : i === p.index ? 'live' : i === p.index + 1 ? 'next' : 'later';
+    </div>
+  );
+}
+
+function DeckTracks({ id, snap }: { id: DeckId; snap: EngineSnapshot }) {
+  const tracks = useStore((s) => s.tracks);
+  const version = usePerform((s) => s.version);
+  const index = usePerform((s) => s.index);
+  const liveDeck = usePerform((s) => s.liveDeck);
+  const cur = trackOf(snap.decks[liveDeck].trackId);
+  const [library, setLibrary] = useState(false);
+  const [q, setQ] = useState('');
+  const [harmonic, setHarmonic] = useState(false);
+  const inSet = !!version && !library;
+  const loaded = snap.decks[id].trackId;
+  const locked = engine.deckAudible(id) || snap.decks[id].loading || !!snap.automation;
+  const list = useRef<HTMLDivElement>(null);
+  const rows = useMemo(() => {
+    const items = inSet && version ? version.items.map((it, i) => ({
+      t: tracks.find((track) => track.id === it.trackId), key: it.uid, i,
+      detail: it.transition ? it.transition.template.replace('_', ' ') + ' ' +
+        (it.transition.bars ? it.transition.bars + ' bars' : Math.round(it.transition.durationSec) + ' s') +
+        (it.transition.approved ? ' ✓' : '') : '',
+      pinned: it.locked
+    })) : tracks.filter((t) => t.fileStatus === 'ok' && t.playable).map((t, i) => ({
+      t, key: t.id, i, detail: fmtTime(t.durationSec), pinned: false
+    }));
+    const result = items.filter(({ t }) => {
+      if (q && (!t || !searchTracks([t], q).length)) return false;
+      if (harmonic && cur?.key) return !!t && (camelotRelation(cur.key, t.key)?.score ?? 0) >= 0.8 && (tempoRelation(cur.bpm, t.bpm)?.score ?? 0) >= 0.6;
+      return true;
+    });
+    return inSet ? result : result.slice(0, 300);
+  }, [tracks, inSet, version, q, harmonic, cur]);
+  useEffect(() => {
+    const box = list.current;
+    if (!box) return;
+    const row = box.querySelector<HTMLElement>('[aria-current="true"]');
+    box.scrollTop = row ? row.offsetTop - 30 : 0;
+  }, [loaded, inSet, version, q, harmonic]);
+  return (
+    <div data-testid={`tracks-${id}`} role="region" aria-label={`Deck ${id} tracks`} className="flex flex-col gap-1 flex-1 min-h-[144px] border-t border-white/10 pt-2">
+      <div className="flex gap-1 items-center">
+        <b className={id === 'A' ? 'text-sky-300' : 'text-purple-300'}>{id}</b>
+        <Btn size="xs" active={inSet} disabled={!version} onClick={() => setLibrary(false)}>SET</Btn>
+        <Btn size="xs" active={!inSet} onClick={() => setLibrary(true)}>LIB</Btn>
+        <input className="field flex-1 min-w-0" aria-label={`Search deck ${id}`} placeholder="Title, BPM, key…" value={q} onChange={(e) => setQ(e.target.value)} />
+        <Btn size="xs" active={harmonic && !!cur?.key} disabled={!cur?.key && !harmonic} onClick={() => setHarmonic(!harmonic)} title="Compatible key and tempo with the live deck">HARMONIC</Btn>
+      </div>
+      <div ref={list} className="relative flex-1 h-0 overflow-y-auto overscroll-contain">
+        {rows.map(({ t, key, i, detail, pinned }) => {
+          const current = !!t && t.id === loaded;
+          const unavailable = !t || t.fileStatus !== 'ok' || !t.playable;
           return (
-            <div key={it.uid} className={`rounded-lg px-2 py-1.5 border text-[11px] ${state === 'live' ? 'border-red-400/40 bg-red-500/10' : state === 'next' ? 'border-sky-400/40 bg-sky-500/10' : 'border-white/5 bg-white/[0.03]'} ${state === 'played' ? 'opacity-50' : ''}`}>
-              <div className="flex items-center gap-1.5">
-                <span className="font-mono text-[9px] text-slate-500 w-4">{i + 1}</span>
-                <span className="truncate flex-1 text-white">{t?.title ?? 'Missing track'}</span>
-                {it.locked && <span className="text-[8px] font-mono text-[#D8B56A]">LOCK</span>}
-              </div>
-              <div className="text-[9px] font-mono text-slate-400 pl-5">
-                {fmtBpm(t)} · {t?.key ?? '—'}
-                {it.transition ? ` · → ${it.transition.template.replace('_', ' ')} ${it.transition.bars ? `${it.transition.bars} bars` : `${Math.round(it.transition.durationSec)} s`}${it.transition.approved ? ' ✓' : ''}` : ''}
-              </div>
-            </div>
+            <button type="button" key={key} aria-current={current} disabled={locked || current || unavailable}
+              title={unavailable ? 'Track unavailable' : current ? 'Loaded' : locked ? 'Deck in use' : 'Load ' + t?.title + ' on deck ' + id}
+              onClick={() => {
+                if (t && !engine.deckAudible(id)) void usePerform.getState().loadToDeck(id, t.id);
+              }}
+              className={`w-full flex items-center gap-2 text-left rounded px-2 py-1.5 text-[11px] border-b border-white/5 enabled:hover:bg-white/10 ${current ? id === 'A' ? 'bg-sky-400/15 text-sky-200' : 'bg-purple-400/15 text-purple-200' : unavailable || (inSet && i < index) ? 'text-slate-500' : 'text-slate-200'}`}>
+              <span className="font-mono text-[10px]">{inSet ? i + 1 : ''}</span>
+              <span className="flex-1 truncate">{pinned ? '◆ ' : ''}{t?.title ?? 'Missing track'}</span>
+              <span className="truncate max-w-[30%] text-[10px] text-slate-400">{detail}</span>
+              <span className="font-mono">{fmtBpm(t)} · {t?.key ?? '—'}</span>
+              <span className="text-[9px] w-10 text-right">{current ? 'LOADED' : unavailable ? 'OFFLINE' : locked ? '' : 'LOAD ' + id}</span>
+            </button>
           );
         })}
-        {!p.version && <p className="text-[10px] text-slate-500 p-1">Open a set saved in AutoSet/Prepare. Perform plays exactly that version; changes during the show are logged as a separate live session.</p>}
+        {!rows.length && <p className="text-xs text-slate-400 p-2">{tracks.length ? 'No matches.' : 'Library is empty.'}</p>}
       </div>
     </div>
   );
