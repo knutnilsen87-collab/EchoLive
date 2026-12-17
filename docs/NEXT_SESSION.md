@@ -6,8 +6,8 @@ Status: `docs/IMPLEMENTATION_STATUS.md` · tester: `docs/TEST_RESULTS.md` · pro
 ## Siste sjekkpunkt (2026-12-17) – 0.2.0
 - Web MIDI-feilen er løst. Chromium ber om `midiSysex` også for `sysex:false`. Snever policy og lokal logg er på plass.
 - Controller, MIDI Learn, monitor, Audio Routing Center, Live Readiness og ny Settings er ferdige.
-- Typecheck og lint er rene, 80/80 enhetstester består, e2e består i dev og i pakket 0.2.0.
-- Installer: `dist-0.2.0\EchoLive-Setup-0.2.0.exe` (ikke signert, ikke installert).
+- Typecheck og lint er rene, 82/82 enhetstester består, e2e består i dev og i pakket 0.2.0.
+- Installer: `dist-0.2.0\EchoLive-Setup-0.2.0.exe` bygget fra af44716 (inkl. analyse v1.2), ikke signert, ikke installert.
 - 0.1.0-installeren er kopiert til `releases\0.1.0\`.
 - `dist\win-unpacked` er fortsatt 0.1.0. En åpen 0.1.0-app kjører derfra. Mappen ble gjenopprettet byte-identisk etter at en pakking hadde slettet ulåste filer.
 

@@ -8,11 +8,11 @@ Kjørt 2026-12-17 på utviklingsmaskinen (Windows 11 Pro 10.0.26300).
 |---|---|---|
 | `npm run typecheck` (node + web) | Bestått | Programvaretestet |
 | `npm run lint` (0 advarsler tillatt) | Bestått | Programvaretestet |
-| Enhetstester (vitest) | **80/80 bestått** (7 filer: 38 eksisterende + 42 nye) | Simulert |
+| Enhetstester (vitest) | **82/82 bestått** (7 filer: 38 eksisterende + 42 nye i 0.2.0 + 2 for toneart v1.2) | Simulert |
 | E2E-arbeidsflyt, dev-bygg (17 steg) | Bestått | Programvaretestet |
 | E2E-arbeidsflyt, **pakket 0.2.0** (`dist-0.2.0\win-unpacked\EchoLive.exe`) | Bestått | Programvaretestet |
 | Oppstart av pakket 0.2.0 på **kopi** av ekte database (35 spor) | Bestått: 35/35 spor funnet, standardinnstillinger lagt til, ingen feil i konsollen, MIDI tilkoblet | Programvaretestet |
-| Installer `EchoLive-Setup-0.2.0.exe` bygget | Ja, 123,1 MB, SHA-256 `D6B7BB66…2071DB`, **ikke signert** | – |
+| Installer `EchoLive-Setup-0.2.0.exe` bygget | Ja, 123,1 MB, SHA-256 `1C1B0820…29C6BE` (bygget fra af44716, analyse v1.2), **ikke signert** | – |
 | Selve installasjonen kjørt | **Nei** | Ikke testet |
 | Fysiske knapper/fadere på XDJ-RX | **Ikke testet** | – |
 | Hørbar lyd via XDJ-RX | **Ikke testet** | – |
