@@ -1,0 +1,5 @@
+# Preserve the original design reference byte-for-byte (no line-ending conversion)
+echolive_intelligent_music_library_set_management.tsx -text
+docs/design-reference/*.tsx -text
+*.png binary
+*.wav binary
