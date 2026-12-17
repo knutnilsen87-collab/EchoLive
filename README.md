@@ -2,7 +2,7 @@
 
 Echo Grooves personlige DJ-assistent. Prosjektdokumentene bruker arbeidstittelen **ECHO SET AI**. EchoLive er det selvstendige repoet. Mulig gjenbruk fra Groovehouse Vault vurderes etter kodegjennomgang.
 
-**Status** · M0, planlegging. Repoet inneholder spesifikasjoner. Kjørbar app og fysisk test med Pioneer XDJ-RX gjenstår.
+**Første prototype** · Åpne [EchoLive-AutoSet.html](EchoLive-AutoSet.html) lokalt i en nettleser. Velg rekordbox XML eller lokale lydfiler. Filtrer, merk obligatoriske låter og velg Generate sets. [Bibliotek og avgrensninger](docs/Bibliotek.md). Windows-lydmotor og XDJ-RX gjenstår.
 
 ## Arbeidsflyt
 

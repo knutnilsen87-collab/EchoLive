@@ -1,0 +1,84 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>EchoLive · AutoSet</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;max-width:1250px;background:radial-gradient(ellipse at top right,#281a40,transparent 50%),#090b13;color:#f3f6ff;font:14px system-ui;padding:3vw;min-height:100vh}header,nav,.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}header{justify-content:space-between;border-bottom:1px solid #ffffff18;padding-bottom:19px}strong{letter-spacing:2px}em,b{color:#68ebec;font-style:normal}h1{font-size:42px;letter-spacing:-2px;margin:25px 0 0}h2{margin:0 0 14px;font-size:18px}p,small,label{color:#abb4ca;line-height:1.6}button,input,select,.btn{border:1px solid #ffffff20;border-radius:9px;background:#191d2e;padding:10px 13px;color:inherit;font:inherit;max-width:100%}button,.btn{cursor:pointer}button:hover,.btn:hover,.on{border-color:#64ebe9;background:#16313a}.go{background:#66eeeb;color:#081421;font-weight:700}.go:hover{background:#abffff}main{display:grid;grid-template-columns:37% 1fr;gap:18px;margin-top:20px}section{border:1px solid #ffffff14;background:#101420e8;border-radius:17px;padding:20px;min-width:0}#lib{max-height:480px;overflow:auto}article{display:flex;gap:12px;align-items:center;padding:13px 0;border-bottom:1px solid #ffffff10}article div{flex:1;min-width:0;overflow-wrap:anywhere}article small{display:block}article input[type=number]{width:72px;padding:7px}#cards{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:16px 0}#cards button{text-align:left;min-width:0;padding:12px}#cards b{display:block;font-size:20px;margin:5px 0}#cards button:nth-child(2) b{color:#c8a2ff}#cards button:nth-child(3) b{color:#ff87bb}#search,#folder{width:100%;margin:4px 0}#status{color:#efb983}#results{max-height:530px;overflow:auto}audio{width:100%;height:34px;margin-top:12px}#chart{height:54px;display:flex;gap:3px;align-items:end;margin:14px 0}#chart i{flex:1;background:linear-gradient(#63ece9,#7450bb90);border-radius:4px}input[type=checkbox]{accent-color:#64ebe9;width:17px;height:17px}#mins{width:85px} @media(max-width:780px){main{grid-template-columns:1fr}#lib{max-height:180px}section{padding:14px}#cards button{padding:8px;font-size:12px}h1{font-size:33px}}
+</style>
+<header><strong><em>≋</em> ECHOLIVE</strong><small>PREPARE &nbsp; / &nbsp; AUTOSET &nbsp; · &nbsp; LOCAL PREVIEW</small></header>
+<h1>Build your set<em>.</em></h1><p>Choose a source, pin your essentials and compare three running orders.</p>
+<nav><label class="btn">＋ Music folder<input id="dir" type="file" webkitdirectory multiple hidden></label><label class="btn">＋ Audio files<input type="file" multiple accept="audio/*" id="audioFiles" hidden></label><label class="btn">Import rekordbox XML<input id="xml" type="file" accept=".xml" hidden></label><button id="demo">Demo library</button></nav>
+<p id="status" role="status"></p>
+<main><section><h2>Library <b id="count"></b></h2><select id="folder" aria-label="Source"></select><input id="search" placeholder="Filter by track, artist or genre" aria-label="Filter tracks"><p id="info"></p><div id="lib"></div></section>
+<section><div class="row"><label>Minutes <input id="mins" type="number" min="1" max="360" value="30"></label><label>Overlap <select id="over"><option value="0">None</option><option value="15">15 sec</option><option selected value="30">30 sec</option><option value="60">60 sec</option></select></label><button class="go" id="build">✦ Generate sets</button></div>
+<div id="cards"></div><div id="chart"></div><div id="summary"></div><audio controls id="player" hidden></audio><div id="results"></div><p id="note"></p><nav id="exports"><button id="save">Save plan · JSON</button><button id="m3u">Export M3U8</button><button id="perform">Perform view →</button></nav></section></main>
+<dialog id="stage" style="width:min(660px,94vw);color:white;background:#101420;border:1px solid #504675;border-radius:16px"><button onclick="this.parentElement.close()">← Prepare</button><p>PERFORM · RUNNING ORDER ONLY</p><div id="live"></div></dialog>
+<script>
+const $=id=>document.getElementById(id), esc=s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),fmt=s=>Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
+let tracks=[],pins=new Set(),sets=[],choice=0,source='',round=0,url,loading=0;
+const names=['Smooth','Build','Peak'],secs=(a,b)=>Math.min(+$('over').value,a.sec*.4,b.sec*.4),pool=()=>tracks.filter(t=>(!$('folder').value||t.folder===$('folder').value)&&[t.name,t.artist,t.genre].join(' ').toLowerCase().includes($('search').value.toLowerCase().trim()));
+function reset(){sets=[];show()}
+function install(a,s,msg=''){loading++;if(url)URL.revokeObjectURL(url);$('player').pause();$('player').removeAttribute('src');$('player').hidden=true;source=s;tracks=a.map((t,id)=>({...t,id}));pins.clear();$('folder').innerHTML='<option value="">All folders</option>'+[...new Set(a.map(t=>t.folder))].filter(Boolean).sort().map(f=>'<option>'+esc(f)+'</option>').join('');$('search').value='';$('status').textContent=s+' · '+a.length+' tracks. '+msg;refresh();generate()}
+function refresh(){let p=pool();$('count').textContent=p.length;$('info').textContent='Check to include in every set. Edit BPM on the right. '+pins.size+' pinned.';$('lib').innerHTML=p.map(t=>'<article><input type="checkbox" aria-label="Include '+esc(t.name)+'" '+(pins.has(t.id)?'checked':'')+' onchange="pin('+t.id+',this.checked)"><div>'+esc(t.name)+'<small>'+esc(t.artist||t.folder)+' · '+fmt(t.sec)+' · '+esc(t.key||'—')+'</small></div><input type="number" min="1" max="300" step="any" aria-label="BPM '+esc(t.name)+'" placeholder="BPM" value="'+(t.bpm||'')+'" onchange="edit('+t.id+',this)"></article>').join('');reset()}
+function pin(i,v){if(v)pins.add(i);else pins.delete(i);$('info').textContent='Check to include in every set. Edit BPM on the right. '+pins.size+' pinned.';reset()}
+function edit(i,e){if(!e.checkValidity()){e.value=tracks[i].bpm||'';return}tracks[i].bpm=+e.value;reset()}
+$('folder').onchange=$('search').oninput=refresh;$('mins').oninput=$('over').onchange=reset;
+function demo(){install('Night Swim|Midnight Groove|Subliminal Groove|Feel Good|Something in the Water|Out of Control|Dangerous Swagger|Sound of the Echo|Full Moon|Midnight Stutter|Walkoff|Blue Fire'.split('|').map((name,i)=>({name,artist:'Echo Groove',genre:'House',sec:298+i*13%89,bpm:[122,123,124,124,124,125,126,125,123,125,124,126][i],key:(8+Math.floor(i/3))+'A',folder:i<6?'Deep':'Club'})),'Demo','Illustrative metadata only. Import replaces this session.')}
+function generate(){
+let p=pool(),goal=+$('mins').value*60;
+if(!p.length||!goal||!$('mins').checkValidity()||[...pins].some(i=>!p.includes(tracks[i]))){reset();$('summary').textContent='Check the target time and filters. All pinned tracks must be in the selection.';return}
+round++;let bp=p.map(t=>t.bpm).filter(Boolean),lo=Math.min(...bp),hi=Math.max(...bp);
+sets=names.map((name,k)=>{
+let left=new Set(p),order=[],time=0,required=pins.size;
+while(left.size&&(required||time<goal)){
+let best,score=Infinity,prev=order.at(-1),x=Math.min(1,time/goal),curve=[.4,.1+.9*x,.95-.65*Math.abs(x-.65)][k];
+for(let t of left){
+if(required&&!pins.has(t.id))continue;
+let extra=t.sec-(prev?secs(prev,t):0),z=t.bpm&&hi>lo?(t.bpm-lo)/(hi-lo):.5;
+let cost=Math.abs(z-curve)*6+(prev?.bpm&&t.bpm?Math.abs(prev.bpm-t.bpm)*.4:0)+(prev?.key&&t.key&&prev.key===t.key?-1:0)+Math.max(0,time+extra-goal)/12+Math.abs(Math.sin((t.id+1)*(round+k*11)))*1.4;
+if(cost<score){best=t;score=cost}}
+let next=time+best.sec-(prev?secs(prev,best):0);
+if(!required&&prev&&Math.abs(next-goal)>=goal-time)break;
+order.push(best);left.delete(best);time=next;if(pins.has(best.id))required--
+}
+if(pins.size&&order.length>1){
+let rest=order.splice(0),length=rest.length;
+while(rest.length){
+let x=order.length/(length-1),target=[.4,.1+.9*x,.95-.65*Math.abs(x-.65)][k],prev=order.at(-1);
+function rank(t){return Math.abs((t.bpm&&hi>lo?(t.bpm-lo)/(hi-lo):.5)-target)*6+(prev?.bpm&&t.bpm?Math.abs(prev.bpm-t.bpm)*.25:0)+(prev?.key&&t.key===prev.key?-.5:0)+Math.abs(Math.sin((t.id+1)*(round+k*11)))}
+rest.sort((a,b)=>rank(a)-rank(b));order.push(rest.shift())
+}
+time=order.reduce((sum,t,i)=>sum+t.sec-(i?secs(order[i-1],t):0),0)
+}
+return {name,order,time}
+});choice=0;show()}
+$('build').onclick=generate;
+function show(){
+let set=sets[choice];$('exports').hidden=!set;$('cards').innerHTML=sets.map((s,i)=>'<button class="'+(i===choice?'on':'')+'" onclick="choice='+i+';show()">'+s.name+'<b>'+fmt(s.time)+'</b>'+s.order.length+' tracks</button>').join('');
+$('results').innerHTML=$('chart').innerHTML=$('note').textContent='';$('summary').textContent='Generate sets to apply your changes.';if(!set)return;
+let a=set.order,d=set.time-60*+$('mins').value;
+$('summary').textContent=set.name+' · '+(Math.abs(d)<1?'On target':fmt(Math.abs(d))+(d>0?' over target':' under target'))+' · '+pins.size+' pinned';
+$('chart').innerHTML=a.map(t=>'<i title="'+esc(t.name)+'" style="height:'+Math.min(100,Math.max(12,t.bpm?(t.bpm-110)*5:35))+'%"></i>').join('');
+let time=0;$('results').innerHTML=a.map((t,i)=>{if(i)time-=secs(a[i-1],t);let start=time;time+=t.sec;return '<article><b>'+fmt(start)+'</b><div>'+esc(t.name)+(pins.has(t.id)?' ✦':'')+'<small>'+esc(t.artist)+' · '+(t.bpm||'—')+' BPM · '+esc(t.key||'—')+'</small></div>'+(t.file?'<button onclick="listen('+t.id+')">▶</button>':'')+fmt(t.sec)+'</article>'}).join('');
+$('note').textContent='Tempo profile only. '+a.filter(t=>!t.bpm).length+' missing BPM. Overlap is estimated. '+(new Set(sets.map(s=>s.order.map(t=>t.id).join())).size<3?'Some suggestions match. ':'')+'Review transitions by ear.';
+$('m3u').hidden=!a.every(t=>t.path);$('live').innerHTML=$('results').innerHTML
+}
+function listen(i){if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(tracks[i].file);$('player').src=url;$('player').hidden=false;$('player').play().catch(()=>$('status').textContent='Playback unavailable')}
+$('perform').onclick=()=>$('stage').showModal();
+function download(ext,data){let link=document.createElement('a');link.href=URL.createObjectURL(new Blob([data],{type:'text/plain;charset=utf-8'}));link.download='EchoLive-'+sets[choice].name+'-'+Date.now()+ext;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),5000)}
+$('save').onclick=()=>download('.json',JSON.stringify({version:1,source,targetMinutes:+$('mins').value,overlapSeconds:+$('over').value,profile:sets[choice].name,tracks:sets[choice].order.map(({file,id,...t})=>({...t,pinned:pins.has(id)}))},null,2));
+$('m3u').onclick=()=>download('.m3u8','#EXTM3U\n'+sets[choice].order.map(t=>t.path).join('\n')+'\n');
+$('demo').onclick=demo;
+
+$('xml').onchange=async e=>{
+let file=e.target.files[0];if(!file)return;e.target.value='';let n=++loading;
+try{let doc=new DOMParser().parseFromString(await file.text(),'application/xml');if(n!==loading)return;let map=new Map(),rows=doc.querySelectorAll('COLLECTION > TRACK');
+for(let t of rows){let v=k=>t.getAttribute(k)||'',sec=Number(v('TotalTime')),path;
+try{path=decodeURIComponent(v('Location').replace(/^file:\/\/(?:localhost)?\/(?=[A-Za-z](?::|%3A))/i,'')).replace(/^file:\/\/(?:localhost)?\//i,'/')}catch{continue}
+if(!path||/[\r\n]/.test(path)||!/^([A-Za-z]:[\\/]|\/)/.test(path)||!Number.isFinite(sec)||sec<=0)continue;
+map.set(path,{path,name:v('Name')||path.split(/[\\/]/).pop(),artist:v('Artist'),genre:v('Genre'),folder:path.replace(/[\\/][^\\/]*$/,''),sec,bpm:+v('AverageBpm')>0&&+v('AverageBpm')<=300?+v('AverageBpm'):0,key:v('Tonality')})}
+if(!map.size||doc.querySelector('parsererror'))throw Error();install([...map.values()],'rekordbox XML', (rows.length-map.size)+' skipped or duplicate. File availability unchecked.')}catch{$('status').textContent='No readable rekordbox collection. Previous session retained.'}}
+$('dir').onchange=$('audioFiles').onchange=async e=>{
+let files=[...e.target.files].filter(f=>/\.(mp3|mp4|wav|m4a|ogg|flac|aac|aif|aiff|opus)$/i.test(f.name));e.target.value='';let n=++loading,out=[];
+for(let f of files){if(n!==loading)return;$('status').textContent='Reading '+f.name;let sec=await new Promise(resolve=>{let a=new Audio(),u=URL.createObjectURL(f),done=v=>{clearTimeout(tt);a.onloadedmetadata=a.onerror=null;URL.revokeObjectURL(u);resolve(v)},tt=setTimeout(()=>done(0),6000);a.onloadedmetadata=()=>done(a.duration);a.onerror=()=>done(0);a.preload='metadata';a.src=u});
+if(Number.isFinite(sec)&&sec>0)out.push({name:f.name,folder:f.webkitRelativePath.split('/').slice(0,-1).join('/'),file:f,sec,bpm:0,artist:'',key:''})}
+if(n!==loading)return;if(out.length)install(out,'Local audio',(files.length-out.length)+' unreadable. Enter BPM or import XML for tempo matching.');else $('status').textContent='No supported audio. Previous session retained.'}
+demo()
+</script></html>
