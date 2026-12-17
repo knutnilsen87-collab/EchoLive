@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { synth, writeAiff, writeWav } from './helpers/synth';
+import { synth, synthProgression, writeAiff, writeWav } from './helpers/synth';
 import { decodePcmMono, readPcmInfo, aiffToWav } from '../../src/core/analysis/pcm';
 import { analyzeFile } from '../../src/core/analysis/analyze';
 import { estimateKey, estimateTempo } from '../../src/core/analysis/dsp';
@@ -77,6 +77,27 @@ describe('measured analysis on synthetic ground truth', () => {
     const x = synth({ bpm: 124, seconds: 30, sampleRate: fs, chordHz: [130.81, 261.63, 329.63, 392, 523.25] });
     const k = estimateKey(x, fs);
     expect(k?.camelot).toBe('8B');
+  });
+
+  it('estimates all 24 keys from progressions, including detuned productions', () => {
+    const MAJ = ['8B', '3B', '10B', '5B', '12B', '7B', '2B', '9B', '4B', '11B', '6B', '1B'];
+    const MIN = ['5A', '12A', '7A', '2A', '9A', '4A', '11A', '6A', '1A', '8A', '3A', '10A'];
+    const fails: string[] = [];
+    for (const cents of [0, 30, -40]) {
+      for (let tonic = 0; tonic < 12; tonic++) {
+        for (const minor of [false, true]) {
+          const truth = minor ? MIN[tonic] : MAJ[tonic];
+          const k = estimateKey(synthProgression(tonic, minor, { cents }), 11025);
+          if (k?.camelot !== truth) fails.push(`${truth}@${cents}c->${k?.camelot}`);
+        }
+      }
+    }
+    expect(fails).toEqual([]);
+  });
+
+  it('measures the tuning offset of a detuned production', () => {
+    const k = estimateKey(synthProgression(9, true, { cents: -40 }), 11025)!;
+    expect(Math.abs(k.tuningCents! + 40)).toBeLessThan(8);
   });
 
   it('runs the full pipeline on a WAV file', async () => {

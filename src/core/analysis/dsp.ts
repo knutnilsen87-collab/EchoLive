@@ -1,7 +1,7 @@
 // Measured audio analysis on a mono signal. Pure functions, no I/O, deterministic.
 // Every estimate returns the method name so the UI can show how a value was obtained.
 
-export const ANALYSIS_VERSION = 'echolive-dsp-1.1';
+export const ANALYSIS_VERSION = 'echolive-dsp-1.2';
 
 export interface WaveformResult {
   pointsPerSecond: number;
@@ -29,6 +29,8 @@ export interface KeyResult {
   name: string;
   confidence: number; // 0..1 margin between best and second-best key correlation
   method: string;
+  /** Measured tuning offset from A440 in cents (optional for older results). */
+  tuningCents?: number;
 }
 
 const db = (v: number) => (v > 0 ? 20 * Math.log10(v) : -120);
@@ -270,7 +272,7 @@ function fft(re: Float64Array, im: Float64Array): void {
   }
 }
 
-export function chromagram(x: Float32Array, fs: number, size = 4096): number[] {
+export function chromagram(x: Float32Array, fs: number, size = 4096, tuning = 0): number[] {
   const chroma = new Array(12).fill(0);
   const win = new Float64Array(size);
   for (let i = 0; i < size; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1));
@@ -285,7 +287,7 @@ export function chromagram(x: Float32Array, fs: number, size = 4096): number[] {
       binW.push(0);
       continue;
     }
-    const midi = 69 + 12 * Math.log2(f / 440);
+    const midi = 69 + 12 * Math.log2(f / 440) - tuning;
     const nearest = Math.round(midi);
     // Only bins close to a semitone centre contribute (reduces smearing).
     const dev = Math.abs(midi - nearest);
@@ -336,7 +338,9 @@ function corr(a: number[], b: number[]): number {
 
 export function estimateKey(x: Float32Array, fs: number): KeyResult | null {
   if (x.length < fs * 10) return null;
-  const chroma = chromagram(x, fs);
+  // Compensate for productions not tuned to A440 (measured from spectral peaks).
+  const tuning = estimateTuning(spectralPeaks(x, fs, 4096, 55, 2500));
+  const chroma = chromagram(x, fs, 4096, tuning);
   if (chroma.every((v) => v === 0)) return null;
   const results: Array<{ score: number; tonic: number; minor: boolean }> = [];
   for (let tonic = 0; tonic < 12; tonic++) {
@@ -351,7 +355,8 @@ export function estimateKey(x: Float32Array, fs: number): KeyResult | null {
     camelot: best.minor ? CAMELOT_MIN[best.tonic] : CAMELOT_MAJ[best.tonic],
     name: `${NOTE[best.tonic]}${best.minor ? 'm' : ''}`,
     confidence: Math.round(Math.max(0, Math.min(1, margin * 5)) * 100) / 100,
-    method: 'chroma-krumhansl-kessler'
+    method: 'tuned-chroma-krumhansl-kessler',
+    tuningCents: Math.round(tuning * 100)
   };
 }
 
@@ -366,4 +371,58 @@ export function energyIndicator(rmsDb: number, x: Float32Array, fs: number): { v
   for (let i = 0; i < env.length; i++) if (env[i] > 0.25) strong++;
   const density = Math.max(0, Math.min(1, strong / Math.max(1, env.length) / 0.08));
   return { value: Math.round((loud * 0.6 + density * 0.4) * 100) / 10, method: 'rms-loudness+onset-density' };
+}
+
+// ---------------------------------------------------------------- tuning
+
+/** Spectral peaks per frame (local maxima above the frame median), as [frequency Hz, log-magnitude]. */
+function spectralPeaks(x: Float32Array, fs: number, size: number, fmin: number, fmax: number): Array<Array<[number, number]>> {
+  const win = new Float64Array(size);
+  for (let i = 0; i < size; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1));
+  const re = new Float64Array(size);
+  const im = new Float64Array(size);
+  const mag = new Float64Array(size / 2);
+  const frames = Math.floor(x.length / size);
+  const stride = Math.max(1, Math.floor(frames / 400));
+  const kmin = Math.max(2, Math.floor((fmin * size) / fs));
+  const kmax = Math.min(size / 2 - 2, Math.ceil((fmax * size) / fs));
+  const out: Array<Array<[number, number]>> = [];
+  for (let fi = 0; fi < frames; fi += stride) {
+    const off = fi * size;
+    for (let i = 0; i < size; i++) {
+      re[i] = x[off + i] * win[i];
+      im[i] = 0;
+    }
+    fft(re, im);
+    for (let k = 0; k < size / 2; k++) mag[k] = Math.sqrt(re[k] * re[k] + im[k] * im[k]);
+    const band = Array.from(mag.subarray(kmin, kmax + 1)).sort((a, b) => a - b);
+    const floor = band[Math.floor(band.length / 2)] * 2 + 1e-9;
+    const peaks: Array<[number, number]> = [];
+    for (let k = kmin; k <= kmax; k++) {
+      const m = mag[k];
+      if (m <= floor || m < mag[k - 1] || m < mag[k + 1]) continue;
+      // parabolic interpolation on log magnitude for sub-bin frequency
+      const a = Math.log(mag[k - 1] + 1e-12), b = Math.log(m + 1e-12), c = Math.log(mag[k + 1] + 1e-12);
+      const d = a - 2 * b + c;
+      const p = d !== 0 ? (0.5 * (a - c)) / d : 0;
+      peaks.push([((k + p) * fs) / size, Math.log1p(m / floor)]);
+    }
+    out.push(peaks);
+  }
+  return out;
+}
+
+/** Tuning offset in semitones (-0.5..0.5) from the weighted circular mean of peak deviations. */
+function estimateTuning(frames: Array<Array<[number, number]>>): number {
+  let sx = 0;
+  let sy = 0;
+  for (const peaks of frames)
+    for (const [f, w] of peaks) {
+      const midi = 69 + 12 * Math.log2(f / 440);
+      const ang = 2 * Math.PI * (midi - Math.round(midi));
+      sx += w * Math.cos(ang);
+      sy += w * Math.sin(ang);
+    }
+  if (sx === 0 && sy === 0) return 0;
+  return Math.atan2(sy, sx) / (2 * Math.PI);
 }

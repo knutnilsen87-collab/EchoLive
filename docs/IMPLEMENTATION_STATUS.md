@@ -19,7 +19,7 @@ Verifikasjonsnivå holdes atskilt: **Simulert** / **Programvaretestet** / **Fysi
 | Avspilling: transportlinje, kø, forhåndslytting | VERIFIED | e2e | |
 | To decker, likeeffekt-crossfader, EQ, filter, limiter | VERIFIED | e2e (lydnivå målt > 0) | |
 | Bølgeformer fra ekte lyd | IMPLEMENTED | e2e | |
-| Analyse: BPM, toneart, RMS/topp, beatgrid, med kilde/metode/versjon/konfidens | VERIFIED | Enhetstester + ekte bibliotek | BPM v1.1 med finjustering; toneartkonfidens ofte lav |
+| Analyse: BPM, toneart, RMS/topp, beatgrid, med kilde/metode/versjon/konfidens | VERIFIED | Enhetstester + ekte bibliotek | Analyse v1.2: BPM med finjustering, toneart med målt stemmingsavvik (alle 24 tonearter riktig i syntetisk test, også ved ±40 cent). Konfidens er ofte lav på ekte spor. |
 | Manuelle verdier vinner, ukjent vises som UNKNOWN | VERIFIED | Enhetstester | |
 | AutoSet: moduser, obligatorisk/låst/utelatt, 3 alternativer, forklaringer, varighet | VERIFIED | Enhetstester + e2e | |
 | Prepare: tidslinje, overgangsredigering, hørbar forhåndslytting, versjoner | VERIFIED | e2e | |
@@ -62,7 +62,7 @@ Detaljer: `HARDWARE_STATUS.md`, `MIDI_MAPPING.md` og `AUDIO_ROUTING.md`.
 | XDJ-RX2/RX3 | Ikke antatt kompatibel | | |
 
 ## Kjente begrensninger
-- Toneartestimering har lav konfidens på mange spor.
+- Toneartestimering har lav konfidens på mange spor. Stemming kompenseres (v1.2), men uten fasit på ekte spor er nøyaktigheten ikke målt. 25 av 33 spor i REASONDONE får samme toneart i første og andre halvdel.
 - Tempo endrer tonehøyde (ingen key lock); fase justeres på øret.
 - Vokal, fraser og drops analyseres ikke ennå.
 - Hoved-JS-bunten er cirka 790 kB.

@@ -40,6 +40,42 @@ export function synth(o: SynthOptions): Float32Array {
   return out;
 }
 
+/**
+ * A chord progression in a known key (major: I-IV-V-vi, minor: i-iv-V-VI) with bass, harmonic partials
+ * and drums, optionally detuned from A440 by `cents`. Ground truth for key-estimation tests.
+ */
+export function synthProgression(tonic: number, minor: boolean, o: { cents?: number; seconds?: number; sampleRate?: number } = {}): Float32Array {
+  const fs = o.sampleRate ?? 11025;
+  const n = Math.floor((o.seconds ?? 32) * fs);
+  const out = new Float32Array(n);
+  const prog = minor
+    ? [[0, 3, 7], [5, 8, 12], [7, 11, 14], [8, 12, 15]]
+    : [[0, 4, 7], [5, 9, 12], [7, 11, 14], [9, 12, 16]];
+  const hz = (m: number) => 440 * Math.pow(2, (m - 69 + (o.cents ?? 0) / 100) / 12);
+  const beat = 60 / 124;
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff) * 2 - 1;
+  for (let i = 0; i < n; i++) {
+    const t = i / fs;
+    const ch = prog[Math.floor(t / (beat * 8)) % prog.length];
+    const base = 48 + tonic;
+    let s = 0;
+    for (const iv of ch) {
+      const f = hz(base + iv);
+      for (let h = 1; h <= 4; h++) if (f * h < fs / 2) s += (Math.sin(2 * Math.PI * f * h * t) * 0.05) / h;
+    }
+    s += Math.sin(2 * Math.PI * hz(base - 12 + ch[0]) * t) * 0.12;
+    const ph = t % beat;
+    if (ph < 0.25) s += Math.sin(2 * Math.PI * (50 + 90 * Math.exp(-ph * 30)) * ph) * Math.exp(-ph * 14) * 0.9;
+    const off = (t + beat / 2) % beat;
+    if (off < 0.05) s += rnd() * Math.exp(-off * 80) * 0.25;
+    const sn = (t + beat) % (2 * beat);
+    if (sn < 0.12) s += rnd() * Math.exp(-sn * 30) * 0.3;
+    out[i] = Math.max(-1, Math.min(1, s * 0.6));
+  }
+  return out;
+}
+
 export function writeWav(path: string, mono: Float32Array, sampleRate = 44100, bits: 16 | 24 = 16, channels = 2): void {
   const bytes = bits / 8;
   const data = Buffer.alloc(mono.length * bytes * channels);

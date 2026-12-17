@@ -31,5 +31,5 @@ Sist oppdatert: 2026-12-17
 
 ## Analyse (uendret fra 0.1.0)
 
-- Toneartestimering har ofte lav konfidens.
+- Toneartestimering har ofte lav konfidens. v1.2 kompenserer for stemming. Nøyaktigheten på ekte spor er ikke målt, fordi vi mangler fasit. Sett toneart manuelt der det betyr noe; manuelle verdier vinner alltid.
 - Vokal, fraser og drops analyseres ikke.
