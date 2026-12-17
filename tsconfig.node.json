@@ -36,5 +36,8 @@
     "vitest.config.ts",
     "playwright.config.ts",
     "scripts/**/*.ts"
+  ],
+  "exclude": [
+    "tests/renderer/**/*"
   ]
 }

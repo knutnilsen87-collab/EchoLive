@@ -1,167 +1,134 @@
-import { useEffect, useRef, useState } from 'react';
-import { Archive, Cpu, Database, FolderOpen, FolderPlus, HardDrive, Pause, Play, RefreshCw, Trash2, Upload, Volume2 } from 'lucide-react';
-import type { HardwareSnapshot } from '@shared/types';
+import { useEffect, useState } from 'react';
+import { Archive, Cpu, Database, FolderOpen, FolderPlus, HardDrive, LayoutDashboard, Music, Pause, Play, RefreshCw, ShieldCheck, Sliders, Trash2, Upload, Volume2, Wrench } from 'lucide-react';
+import type { AppSettings } from '@shared/types';
 import type { BackupEntry } from '@shared/api';
 import { api, errText, useStore } from '../store/store';
-import { engine } from '../audio/engine';
-import { preview } from '../audio/preview';
 import { Btn, fmtBytes, Panel } from '../components/ui';
+import { useHw, type SettingsSection } from '../midi/hwStore';
+import { Card, Row, useInitialScans } from './settings/common';
+import { ControllerSection, ControllerStatusCard } from './settings/Controller';
+import { MappingSection } from './settings/Mapping';
+import { AudioRoutingSection } from './settings/Audio';
+import { ReadinessSection, ReadinessSummary } from './settings/Readiness';
+import { DiagnosticsSection } from './settings/Diagnostics';
+
+const SECTIONS: Array<{ id: SettingsSection; label: string; icon: typeof Cpu }> = [
+  { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+  { id: 'readiness', label: 'Live Readiness', icon: ShieldCheck },
+  { id: 'controller', label: 'Controller', icon: Cpu },
+  { id: 'mapping', label: 'MIDI Mapping', icon: Sliders },
+  { id: 'audio', label: 'Audio Routing', icon: Volume2 },
+  { id: 'library', label: 'Music Library', icon: Music },
+  { id: 'analysis', label: 'Analysis', icon: Database },
+  { id: 'storage', label: 'Storage', icon: HardDrive },
+  { id: 'backup', label: 'Backup', icon: Archive },
+  { id: 'diagnostics', label: 'Advanced Diagnostics', icon: Wrench }
+];
 
 export function SettingsView() {
+  const section = useHw((s) => s.settingsSection);
+  useInitialScans();
   return (
-    <div className="h-full overflow-auto p-2">
-      <div className="grid grid-cols-12 gap-2">
-        <HardwarePanel />
-        <AudioOutputPanel />
-        <FoldersPanel />
-        <StoragePanel />
-        <AnalysisPanel />
-        <BackupPanel />
-        <HealthPanel />
-        <InterchangePanel />
-        <AboutPanel />
+    <div className="flex h-full min-h-0 gap-3 p-3">
+      <nav className="glass-panel flex w-52 shrink-0 flex-col gap-0.5 overflow-auto rounded-2xl p-2" aria-label="Settings sections">
+        <div className="label px-2 pb-1 pt-1">SETTINGS</div>
+        {SECTIONS.map(({ id, label, icon: Icon }) => (
+          <button
+            key={id}
+            data-testid={`settings-nav-${id}`}
+            onClick={() => useHw.getState().set('settingsSection', id)}
+            aria-current={section === id}
+            className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[12px] transition-colors ${section === id ? 'bg-cyan-400/[0.12] text-cyan-100 shadow-[inset_2px_0_0_#22d3ee]' : 'text-slate-300 hover:bg-white/[0.04]'}`}
+          >
+            <Icon className="h-4 w-4 shrink-0" />
+            {label}
+          </button>
+        ))}
+      </nav>
+      <div className="min-w-0 flex-1 overflow-auto pr-1" data-testid={`settings-${section}`}>
+        {section === 'overview' && <OverviewSection />}
+        {section === 'readiness' && <ReadinessSection />}
+        {section === 'controller' && <ControllerSection />}
+        {section === 'mapping' && <MappingSection />}
+        {section === 'audio' && <AudioRoutingSection />}
+        {section === 'library' && (
+          <div className="grid grid-cols-12 gap-3">
+            <FoldersPanel />
+            <HealthPanel />
+            <InterchangePanel />
+          </div>
+        )}
+        {section === 'analysis' && (
+          <div className="grid grid-cols-12 gap-3">
+            <AnalysisPanel />
+          </div>
+        )}
+        {section === 'storage' && (
+          <div className="grid grid-cols-12 gap-3">
+            <StoragePanel />
+          </div>
+        )}
+        {section === 'backup' && (
+          <div className="grid grid-cols-12 gap-3">
+            <BackupPanel />
+          </div>
+        )}
+        {section === 'diagnostics' && <DiagnosticsSection />}
       </div>
     </div>
   );
 }
 
-function HardwarePanel() {
-  const toast = useStore((s) => s.toast);
-  const [snap, setSnap] = useState<HardwareSnapshot | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [midi, setMidi] = useState<{ inputs: string[]; outputs: string[]; error: string | null } | null>(null);
-  const [monitor, setMonitor] = useState<string[]>([]);
-  const access = useRef<MIDIAccess | null>(null);
+const DENSITIES: Array<{ id: AppSettings['density']; label: string; hint: string }> = [
+  { id: 'compact', label: 'Compact', hint: 'More on screen' },
+  { id: 'standard', label: 'Standard', hint: 'Default' },
+  { id: 'comfortable', label: 'Comfortable', hint: 'Larger text' },
+  { id: 'performance', label: 'Performance', hint: 'Largest, for the booth' }
+];
 
-  const scan = async () => {
-    setBusy(true);
-    try {
-      const s = await api.scanHardware();
-      setSnap(s);
-      localStorage.setItem('echolive.hwChecked', '1');
-    } catch (e) {
-      toast('error', errText(e));
-    } finally {
-      setBusy(false);
-    }
-    try {
-      // Read-only: list ports and listen. EchoLive never sends MIDI to the controller.
-      const a = await navigator.requestMIDIAccess({ sysex: false });
-      access.current = a;
-      const inputs = [...a.inputs.values()].map((i) => i.name ?? 'Unnamed');
-      const outputs = [...a.outputs.values()].map((o) => o.name ?? 'Unnamed');
-      setMidi({ inputs, outputs, error: null });
-      a.inputs.forEach((inp) => {
-        inp.onmidimessage = (ev) => {
-          const d = Array.from(ev.data ?? []);
-          const hex = d.map((x) => x.toString(16).padStart(2, '0')).join(' ');
-          setMonitor((m) => [`${new Date().toTimeString().slice(0, 8)} ${inp.name}: ${hex}`, ...m].slice(0, 40));
-        };
-      });
-    } catch (e) {
-      setMidi({ inputs: [], outputs: [], error: errText(e) });
-    }
-  };
-
-  useEffect(
-    () => () => {
-      access.current?.inputs.forEach((i) => (i.onmidimessage = null));
-    },
-    []
-  );
-
-  return (
-    <Panel title="CONTROLLER — PIONEER XDJ-RX" className="col-span-12 xl:col-span-6" bodyClass="p-3 space-y-2 text-xs" right={<Cpu className="w-3.5 h-3.5 text-emerald-300" />}>
-      <p className="text-slate-300">Checks what Windows reports. Read-only — EchoLive does not send MIDI, change drivers or audio settings.</p>
-      <Btn testId="scan-hardware" cat="safety" onClick={() => void scan()} disabled={busy}>
-        <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} /> {busy ? 'CHECKING…' : 'CHECK DEVICES'}
-      </Btn>
-      {snap && (
-        <div className="space-y-2" data-testid="hardware-result">
-          <div className={`rounded-lg p-2 border ${snap.xdjRxDetected ? 'border-emerald-400/40 bg-emerald-500/10' : 'border-amber-400/40 bg-amber-500/10'}`}>
-            {snap.xdjRxDetected ? 'XDJ-RX detected by Windows (USB device present and OK).' : 'XDJ-RX not detected. Connect it by USB and power it on, then check again.'}
-            {snap.error && <div className="text-red-300 mt-1">{snap.error}</div>}
-          </div>
-          <div className="max-h-32 overflow-auto font-mono text-[10px] text-slate-300 space-y-0.5">
-            {snap.pnpDevices.map((d, i) => (
-              <div key={i}>
-                {d.status === 'OK' ? '●' : '○'} {d.name} <span className="text-slate-500">[{d.className}]</span>
-              </div>
-            ))}
-          </div>
-          {snap.drivers.length > 0 && (
-            <div className="text-[10px] text-slate-400">
-              Driver: {snap.drivers.map((d) => `${d.name} ${d.version} (${d.manufacturer})`).join(' · ')}
-            </div>
-          )}
-        </div>
-      )}
-      {midi && (
-        <div className="space-y-1">
-          <div className="text-[10px] text-slate-300">MIDI in: {midi.inputs.join(', ') || 'none'} · MIDI out: {midi.outputs.join(', ') || 'none'}</div>
-          {midi.error && <div className="text-[10px] text-red-300">MIDI: {midi.error}</div>}
-          <div className="label">MIDI MONITOR (LISTEN ONLY)</div>
-          <div className="h-24 overflow-auto rounded bg-black/40 p-1 font-mono text-[9px] text-slate-300" data-testid="midi-monitor">
-            {monitor.map((m, i) => (
-              <div key={i}>{m}</div>
-            ))}
-            {!monitor.length && <span className="text-slate-500">Move a control on the XDJ-RX to see messages.</span>}
-          </div>
-        </div>
-      )}
-      <div className="rounded-lg bg-black/30 p-2 text-[10px] text-slate-400 space-y-0.5">
-        <div>Controller mapping (XDJ-RX → EchoLive): NOT VERIFIED. No mapping is active in this version.</div>
-        <div>The XDJ-RX audio interface appears in Windows as a line input; use the output list below to choose where EchoLive plays.</div>
-        <div>ASIO / low-latency output: not supported in this version (browser audio stack). Only the original XDJ-RX is targeted; RX2/RX3 are not assumed compatible.</div>
-      </div>
-    </Panel>
-  );
-}
-
-function AudioOutputPanel() {
+function OverviewSection() {
   const settings = useStore((s) => s.settings);
-  const toast = useStore((s) => s.toast);
-  const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
-  const load = async () => {
-    try {
-      const list = await navigator.mediaDevices.enumerateDevices();
-      setDevices(list.filter((d) => d.kind === 'audiooutput'));
-    } catch (e) {
-      toast('error', errText(e));
-    }
-  };
-  useEffect(() => {
-    void load();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const choose = async (id: string) => {
-    try {
-      await api.setSettings({ masterSinkId: id });
-      useStore.getState().set('settings', await api.getSettings());
-      if (engine.ctx) await engine.setSink(id);
-      await preview.setSink(id);
-      toast('success', 'Output changed for EchoLive only. Windows settings are not changed.');
-    } catch (e) {
-      toast('error', `Could not switch output: ${errText(e)}`);
-    }
-  };
+  const health = useStore((s) => s.health);
+  const info = useStore((s) => s.info);
+  const disk = useHw((s) => s.disk);
+  const setDensity = async (d: AppSettings['density']) => useStore.getState().set('settings', await api.setSettings({ density: d }));
   return (
-    <Panel title="AUDIO OUTPUT" className="col-span-12 xl:col-span-6" bodyClass="p-3 space-y-2 text-xs" right={<Volume2 className="w-3.5 h-3.5 text-sky-300" />}>
-      <p className="text-slate-300">Where EchoLive plays (decks, preview). This only affects EchoLive.</p>
-      <select className="field w-full" value={settings?.masterSinkId ?? ''} onChange={(e) => void choose(e.target.value)} data-testid="output-select">
-        <option value="">System default</option>
-        {devices
-          .filter((d) => d.deviceId !== 'default' && d.deviceId !== 'communications')
-          .map((d) => (
-            <option key={d.deviceId} value={d.deviceId}>
-              {d.label || 'Output device'}
-            </option>
-          ))}
-      </select>
-      <Btn size="xs" onClick={() => void load()}>
-        <RefreshCw className="w-3 h-3" /> REFRESH LIST
-      </Btn>
-      <p className="text-[10px] text-slate-500">Separate headphone cue output is not available in this version. Cue with the preview player or the hardware mixer.</p>
-    </Panel>
+    <div className="space-y-3">
+      <div className="grid gap-3 xl:grid-cols-[1.6fr_1fr]">
+        <ControllerStatusCard />
+        <ReadinessSummary />
+      </div>
+      <div className="grid gap-3 lg:grid-cols-3">
+        <Card title="DISPLAY DENSITY">
+          <div className="grid grid-cols-2 gap-2" data-testid="density">
+            {DENSITIES.map((d) => (
+              <button
+                key={d.id}
+                data-testid={`density-${d.id}`}
+                onClick={() => void setDensity(d.id)}
+                className={`rounded-xl border px-3 py-2 text-left ${settings?.density === d.id ? 'border-cyan-300/50 bg-cyan-400/10 text-cyan-100' : 'border-white/10 bg-white/[0.02] text-slate-300 hover:bg-white/[0.05]'}`}
+              >
+                <div className="font-display text-[12px] tracking-widest">{d.label.toUpperCase()}</div>
+                <div className="text-[10px] text-slate-400">{d.hint}</div>
+              </button>
+            ))}
+          </div>
+        </Card>
+        <Card title="MUSIC">
+          <Row k="Tracks" v={health ? `${health.total} (${health.ok} available)` : '—'} />
+          <Row k="Need analysis" v={health ? String(health.needsAnalysis) : '—'} />
+          <Row k="Own productions" v={settings?.reasonFolder ?? '—'} />
+        </Card>
+        <Card title="STORAGE">
+          <Row k="Data folder" v={info?.dataDir ?? '—'} />
+          <Row k="Free space" v={disk ? `${fmtBytes(disk.freeBytes)} of ${fmtBytes(disk.totalBytes)}` : '—'} />
+          <Row k="Version" v={`EchoLive ${info?.version ?? ''}`} />
+        </Card>
+      </div>
+      <div className="grid grid-cols-12 gap-3">
+        <AboutPanel />
+      </div>
+    </div>
   );
 }
 

@@ -7,6 +7,7 @@ import { Btn, CheatPadButton, fmtBpm, fmtTime, LedVuMeter, RotaryKnob, SourceBad
 import { useWaveform, Waveform } from '../components/Waveform';
 import { IMPLEMENTATION } from '../perform/functions';
 import { itemEnd, nextBarCtx, other, plannedOutStart, trackOf, usePerform, type Direction, type NextBestOption } from '../perform/performStore';
+import { publishBrowseRows, publishCheatDeck, useHw } from '../midi/hwStore';
 import { camelotRelation, tempoRelation } from '@core/autoset/harmony';
 import { searchTracks } from '../App';
 import type { Track } from '@shared/types';
@@ -370,6 +371,9 @@ function useCheatDeck(snap: EngineSnapshot) {
     if (id && pads[id].state === 'AVAILABLE') pads[id] = { ...pads[id], state: 'SUGGESTED' };
   }
 
+  // Physical controller: the MIDI router runs pads only through this published state (never bypassing availability).
+  publishCheatDeck({ pads, magic });
+
   return { pads, magic, doNextBest };
 }
 
@@ -411,6 +415,7 @@ export function PerformView() {
   const artist = useStore((s) => s.artistMode);
   useLiveLogic(snap);
   const deck = useCheatDeck(snap);
+  useEffect(() => () => publishCheatDeck(null), []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -958,6 +963,16 @@ function DeckTracks({ id, snap }: { id: DeckId; snap: EngineSnapshot }) {
     const row = box.querySelector<HTMLElement>('[aria-current="true"]');
     box.scrollTop = row ? row.offsetTop - 30 : 0;
   }, [loaded, inSet, version, q, harmonic]);
+  // Hardware browse encoder: publish the visible rows and follow the cursor.
+  const browseIndex = useHw((s) => s.browseIndex);
+  const hwBrowse = useHw((s) => s.profile.mappings.some((m) => m.action === 'BROWSE' && m.status !== 'UNSUPPORTED'));
+  useEffect(() => {
+    publishBrowseRows(id, rows.map(({ t }) => (t && t.fileStatus === 'ok' && t.playable ? t.id : '')));
+  }, [id, rows]);
+  useEffect(() => {
+    if (!hwBrowse) return;
+    list.current?.querySelector<HTMLElement>(`[data-browse-row="${browseIndex}"]`)?.scrollIntoView({ block: 'nearest' });
+  }, [browseIndex, hwBrowse]);
   return (
     <div data-testid={`tracks-${id}`} role="region" aria-label={`Deck ${id} tracks`} className="flex flex-col gap-1 flex-1 min-h-[144px] border-t border-white/10 pt-2">
       <div className="flex gap-1 items-center">
@@ -968,16 +983,17 @@ function DeckTracks({ id, snap }: { id: DeckId; snap: EngineSnapshot }) {
         <Btn size="xs" active={harmonic && !!cur?.key} disabled={!cur?.key && !harmonic} onClick={() => setHarmonic(!harmonic)} title="Compatible key and tempo with the live deck">HARMONIC</Btn>
       </div>
       <div ref={list} className="relative flex-1 h-0 overflow-y-auto overscroll-contain">
-        {rows.map(({ t, key, i, detail, pinned }) => {
+        {rows.map(({ t, key, i, detail, pinned }, rowIdx) => {
           const current = !!t && t.id === loaded;
+          const cursor = hwBrowse && rowIdx === browseIndex;
           const unavailable = !t || t.fileStatus !== 'ok' || !t.playable;
           return (
-            <button type="button" key={key} aria-current={current} disabled={locked || current || unavailable}
+            <button type="button" key={key} aria-current={current} data-browse-row={rowIdx} disabled={locked || current || unavailable}
               title={unavailable ? 'Track unavailable' : current ? 'Loaded' : locked ? 'Deck in use' : 'Load ' + t?.title + ' on deck ' + id}
               onClick={() => {
                 if (t && !engine.deckAudible(id)) void usePerform.getState().loadToDeck(id, t.id);
               }}
-              className={`w-full flex items-center gap-2 text-left rounded px-2 py-1.5 text-[11px] border-b border-white/5 enabled:hover:bg-white/10 ${current ? id === 'A' ? 'bg-sky-400/15 text-sky-200' : 'bg-purple-400/15 text-purple-200' : unavailable || (inSet && i < index) ? 'text-slate-500' : 'text-slate-200'}`}>
+              className={`w-full flex items-center gap-2 text-left rounded px-2 py-1.5 text-[11px] border-b border-white/5 enabled:hover:bg-white/10 ${cursor ? 'ring-1 ring-inset ring-cyan-300/70' : ''} ${current ? id === 'A' ? 'bg-sky-400/15 text-sky-200' : 'bg-purple-400/15 text-purple-200' : unavailable || (inSet && i < index) ? 'text-slate-500' : 'text-slate-200'}`}>
               <span className="font-mono text-[10px]">{inSet ? i + 1 : ''}</span>
               <span className="flex-1 truncate">{pinned ? '◆ ' : ''}{t?.title ?? 'Missing track'}</span>
               <span className="truncate max-w-[30%] text-[10px] text-slate-400">{detail}</span>

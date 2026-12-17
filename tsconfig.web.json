@@ -35,6 +35,7 @@
     "src/core/smart/**/*",
     "src/core/midi/**/*",
     "src/core/hardware/**/*",
+    "tests/renderer/**/*",
     "src/preload/api.d.ts"
   ]
 }

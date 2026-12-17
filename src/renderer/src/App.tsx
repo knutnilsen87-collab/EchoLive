@@ -10,6 +10,9 @@ import { ALL_36_FUNCTIONS, IMPLEMENTATION } from './perform/functions';
 import { usePerform } from './perform/performStore';
 import { HomeView } from './views/Home';
 import { LibraryView } from './views/Library';
+import { startHardware } from './midi/wire';
+
+export const DENSITY_ZOOM: Record<string, number> = { compact: 0.9, standard: 1, comfortable: 1.1, performance: 1.2 };
 
 const AutoSetView = lazy(() => import('./views/AutoSet').then((m) => ({ default: m.AutoSetView })));
 const PrepareView = lazy(() => import('./views/Prepare').then((m) => ({ default: m.PrepareView })));
@@ -35,11 +38,26 @@ export function App() {
     useStore
       .getState()
       .boot()
+      .then(() => {
+        // Remember routing before audio starts, so every path that starts audio uses it.
+        const st = useStore.getState().settings;
+        if (st) {
+          engine.sinkId = st.masterSinkId;
+          engine.cueMode = st.cueMode ?? 'off';
+          engine.cueSinkId = st.cueSinkId;
+        }
+        return startHardware();
+      })
       .catch((e) => toast('error', `Startup failed: ${errText(e)}`));
     preview.onTrackStarted = (id) => void api.markPlayed(id);
   }, [toast]);
 
   useEffect(() => engine.subscribe(() => setAudioState(engine.ready)), []);
+
+  const density = useStore((s) => s.settings?.density ?? 'standard');
+  useEffect(() => {
+    (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom = String(DENSITY_ZOOM[density] ?? 1);
+  }, [density]);
 
   // global keys: Ctrl+K search, F11 fullscreen, Esc leaves Artist Mode
   useEffect(() => {
@@ -68,6 +86,10 @@ export function App() {
       await engine.init();
       const s = useStore.getState().settings;
       if (s?.masterSinkId) await engine.setSink(s.masterSinkId).catch(() => toast('warning', 'Saved output device is not available. Using the system default.'));
+      if (s && s.cueMode !== 'off') {
+        await engine.configureCue(s.cueMode, s.cueSinkId);
+        if (engine.cueError) toast('warning', `Headphone cue: ${engine.cueError}`);
+      }
       toast('success', 'Audio enabled on the selected output.');
     } catch (e) {
       toast('error', `Audio could not start: ${errText(e)}`);

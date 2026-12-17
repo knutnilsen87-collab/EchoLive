@@ -12,6 +12,7 @@
 //   The interface (AudioBackend) allows a native engine later without UI changes.
 
 import type { TransitionPlan } from '@shared/types';
+import { planCueRouting, type CueMode } from '@core/hardware/routing';
 
 export type DeckId = 'A' | 'B';
 
@@ -32,6 +33,25 @@ export interface DeckSnapshot {
   eq: { low: number; mid: number; high: number }; // dB
   filter: number; // -1 (LPF) .. 0 .. +1 (HPF)
   level: number; // 0..1 meter
+  pfl: boolean; // headphone cue (pre-fader listen)
+}
+
+export type { CueMode };
+
+export interface CueSnapshot {
+  mode: CueMode;
+  sinkId: string;
+  /** Routing actually active (not just requested). */
+  active: boolean;
+  error: string | null;
+  level: number; // headphone volume 0..1
+  meter: number; // 0..1
+}
+
+export interface OutputInfo {
+  sampleRate: number | null;
+  maxChannelCount: number | null;
+  baseLatencyMs: number | null;
 }
 
 export interface AutomationInfo {
@@ -59,7 +79,13 @@ export interface EngineSnapshot {
   masterLevel: number;
   sinkId: string;
   outputLatencyMs: number | null;
+  cue: CueSnapshot;
+  testTone: 'master' | 'cue' | null;
+  output: OutputInfo;
 }
+
+/** Test tones start at -30 dBFS: clearly audible, never loud. */
+export const TEST_TONE_DBFS = -30;
 
 const EQ_KILL_DB = -26;
 
@@ -76,6 +102,8 @@ class Deck {
   readonly fader: GainNode;
   readonly xfade: GainNode;
   readonly analyser: AnalyserNode;
+  readonly cueSend: GainNode;
+  pfl = false;
   buffer: AudioBuffer | null = null;
   trackId: string | null = null;
   source: AudioBufferSourceNode | null = null;
@@ -98,7 +126,8 @@ class Deck {
   constructor(
     readonly id: DeckId,
     private ctx: AudioContext,
-    dest: AudioNode
+    dest: AudioNode,
+    cueBus: AudioNode
   ) {
     this.trim = ctx.createGain();
     this.low = ctx.createBiquadFilter();
@@ -121,6 +150,10 @@ class Deck {
     this.analyser.fftSize = 1024;
     this.trim.connect(this.low).connect(this.mid).connect(this.high).connect(this.filterNode).connect(this.fader).connect(this.xfade).connect(dest);
     this.fader.connect(this.analyser);
+    // Headphone cue taps the signal after EQ/filter and before the channel fader (PFL).
+    this.cueSend = ctx.createGain();
+    this.cueSend.gain.value = 0;
+    this.filterNode.connect(this.cueSend).connect(cueBus);
   }
 
   get duration(): number {
@@ -305,6 +338,23 @@ export class AudioEngine {
   private listeners = new Set<() => void>();
   private meterBuf = new Float32Array(1024);
   private loopTimers: Record<DeckId, number | null> = { A: null, B: null };
+  // headphone cue
+  private cueBus!: GainNode;
+  private cueAnalyser!: AnalyserNode;
+  private cueMeterBuf = new Float32Array(1024);
+  cueMode: CueMode = 'off';
+  cueSinkId = '';
+  cueLevel = 0.7;
+  cueActive = false;
+  cueError: string | null = null;
+  private cueStream: MediaStreamAudioDestinationNode | null = null;
+  private cueEl: HTMLAudioElement | null = null;
+  private routingNodes: AudioNode[] = [];
+  // test tone
+  private tone: { target: 'master' | 'cue'; osc: OscillatorNode; gain: GainNode; timer: number } | null = null;
+  // manual loops
+  private loopIn: Record<DeckId, number | null> = { A: null, B: null };
+  private lastManualLoop: Record<DeckId, { start: number; end: number } | null> = { A: null, B: null };
 
   // ---------------------------------------------------------------- lifecycle
 
@@ -328,9 +378,15 @@ export class AudioEngine {
     this.duckGain = ctx.createGain();
     this.masterAnalyser = ctx.createAnalyser();
     this.masterAnalyser.fftSize = 1024;
-    this.duckGain.connect(this.masterGain).connect(this.limiter).connect(ctx.destination);
+    this.duckGain.connect(this.masterGain).connect(this.limiter);
     this.limiter.connect(this.masterAnalyser);
-    this.decks = { A: new Deck('A', ctx, this.duckGain), B: new Deck('B', ctx, this.duckGain) };
+    this.cueBus = ctx.createGain();
+    this.cueBus.gain.value = this.cueLevel;
+    this.cueAnalyser = ctx.createAnalyser();
+    this.cueAnalyser.fftSize = 1024;
+    this.cueBus.connect(this.cueAnalyser);
+    this.decks = { A: new Deck('A', ctx, this.duckGain, this.cueBus), B: new Deck('B', ctx, this.duckGain, this.cueBus) };
+    await this.applyRouting();
     this.applyCrossfader(this.crossfader, 0);
     if (ctx.state === 'suspended') await ctx.resume();
     if (this.sinkId) await this.setSink(this.sinkId).catch(() => undefined);
@@ -354,6 +410,177 @@ export class AudioEngine {
     this.sinkId = deviceId;
     const c = this.ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
     if (c?.setSinkId) await c.setSinkId(deviceId);
+    // Channel count and cue isolation depend on the master device.
+    if (this.ctx) await this.applyRouting();
+    this.emit();
+  }
+
+  // ---------------------------------------------------------------- headphone cue routing
+
+  /**
+   * Configures the headphone cue output. Nothing is routed unless a mode is chosen explicitly.
+   * - separate-device: the cue bus plays on a second output device (e.g. headphone amp) via a media stream.
+   * - channel-pair: master on channels 1/2 and cue on 3/4 of the master device (only if it reports ≥ 4 channels).
+   */
+  async configureCue(mode: CueMode, sinkId: string): Promise<void> {
+    this.cueMode = mode;
+    this.cueSinkId = sinkId;
+    if (this.ctx) await this.applyRouting();
+    this.emit();
+  }
+
+  private async applyRouting(): Promise<void> {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    // Tear down previous routing.
+    this.limiter.disconnect();
+    this.limiter.connect(this.masterAnalyser);
+    this.cueBus.disconnect();
+    this.cueBus.connect(this.cueAnalyser);
+    for (const n of this.routingNodes) n.disconnect();
+    this.routingNodes = [];
+    if (this.cueEl) {
+      this.cueEl.pause();
+      this.cueEl.srcObject = null;
+      this.cueEl = null;
+    }
+    this.cueStream?.disconnect();
+    this.cueStream = null;
+    this.cueActive = false;
+    this.cueError = null;
+    const dest = ctx.destination;
+    const plan = planCueRouting(this.cueMode, this.cueSinkId, this.sinkId, dest.maxChannelCount);
+    this.cueError = plan.error;
+    if (plan.route === 'channel-pair') {
+      dest.channelCount = 4;
+      dest.channelCountMode = 'explicit';
+      dest.channelInterpretation = 'discrete';
+      const merger = ctx.createChannelMerger(4);
+      const m = ctx.createChannelSplitter(2);
+      const c = ctx.createChannelSplitter(2);
+      this.limiter.connect(m);
+      m.connect(merger, 0, 0);
+      m.connect(merger, 1, 1);
+      this.cueBus.connect(c);
+      c.connect(merger, 0, 2);
+      c.connect(merger, 1, 3);
+      merger.connect(dest);
+      this.routingNodes = [merger, m, c];
+      this.cueActive = true;
+      return;
+    }
+    // Stereo master on the chosen device.
+    if (dest.channelCount !== 2) {
+      dest.channelCount = 2;
+      dest.channelCountMode = 'explicit';
+      dest.channelInterpretation = 'speakers';
+    }
+    this.limiter.connect(dest);
+    if (plan.route === 'separate-device') {
+      try {
+        const stream = ctx.createMediaStreamDestination();
+        this.cueBus.connect(stream);
+        const el = new Audio();
+        el.srcObject = stream.stream;
+        await (el as HTMLAudioElement & { setSinkId(id: string): Promise<void> }).setSinkId(this.cueSinkId);
+        await el.play();
+        this.cueStream = stream;
+        this.cueEl = el;
+        this.cueActive = true;
+      } catch (e) {
+        this.cueError = `Could not open the headphone device: ${(e as Error).message}`;
+        this.cueBus.disconnect();
+        this.cueBus.connect(this.cueAnalyser);
+      }
+    }
+  }
+
+  setPfl(deck: DeckId, on: boolean): void {
+    const d = this.decks?.[deck];
+    if (!d || !this.ctx) return;
+    d.pfl = on;
+    d.cueSend.gain.setTargetAtTime(on ? 1 : 0, this.ctx.currentTime, 0.01);
+    this.emit();
+  }
+
+  togglePfl(deck: DeckId): void {
+    this.setPfl(deck, !this.decks?.[deck]?.pfl);
+  }
+
+  setCueLevel(v: number): void {
+    this.cueLevel = Math.max(0, Math.min(1, v));
+    if (this.ctx) this.cueBus.gain.setTargetAtTime(this.cueLevel, this.ctx.currentTime, 0.015);
+    this.emit();
+  }
+
+  /** Starts a 440 Hz (master) or 660 Hz (headphones) sine at TEST_TONE_DBFS, fading in. Stops after 8 s. */
+  async startTestTone(target: 'master' | 'cue'): Promise<void> {
+    await this.init();
+    this.stopTestTone();
+    const ctx = this.ctx!;
+    const osc = ctx.createOscillator();
+    osc.frequency.value = target === 'master' ? 440 : 660;
+    const gain = ctx.createGain();
+    gain.gain.value = 0;
+    gain.gain.setTargetAtTime(dbToGain(TEST_TONE_DBFS), ctx.currentTime, 0.15);
+    // Master tone bypasses the master fader so it is always the same conservative level.
+    osc.connect(gain).connect(target === 'master' ? this.limiter : this.cueBus);
+    osc.start();
+    const timer = window.setTimeout(() => this.stopTestTone(), 8000);
+    this.tone = { target, osc, gain, timer };
+    this.emit();
+  }
+
+  stopTestTone(): void {
+    const t = this.tone;
+    if (!t || !this.ctx) return;
+    this.tone = null;
+    window.clearTimeout(t.timer);
+    const now = this.ctx.currentTime;
+    t.gain.gain.cancelScheduledValues(now);
+    t.gain.gain.setTargetAtTime(0, now, 0.03);
+    t.osc.stop(now + 0.2);
+    window.setTimeout(() => t.gain.disconnect(), 400);
+    this.emit();
+  }
+
+  outputInfo(): OutputInfo {
+    const c = this.ctx;
+    return { sampleRate: c?.sampleRate ?? null, maxChannelCount: c?.destination.maxChannelCount ?? null, baseLatencyMs: c ? Math.round((c.baseLatency || 0) * 1000) : null };
+  }
+
+  // ---------------------------------------------------------------- manual loops (hardware Loop In / Out / Reloop)
+
+  setLoopIn(deck: DeckId): void {
+    const d = this.decks?.[deck];
+    if (!d?.buffer) return;
+    this.loopIn[deck] = d.position();
+    this.emit();
+  }
+
+  setLoopOut(deck: DeckId): boolean {
+    const d = this.decks?.[deck];
+    const start = this.loopIn[deck];
+    if (!d?.buffer || start === null) return false;
+    const end = d.position();
+    if (end - start < 0.05) return false;
+    d.setLoop(start, end, null);
+    this.lastManualLoop[deck] = { start, end };
+    this.emit();
+    return true;
+  }
+
+  /** Exits an active loop, or jumps back into the last manual loop. */
+  reloop(deck: DeckId): void {
+    const d = this.decks?.[deck];
+    if (!d?.buffer) return;
+    if (d.loop) d.exitLoop();
+    else {
+      const l = this.lastManualLoop[deck];
+      if (!l) return;
+      d.seek(l.start);
+      d.setLoop(l.start, l.end, null);
+    }
     this.emit();
   }
 
@@ -792,9 +1019,15 @@ export class AudioEngine {
             trim: d.trimDb,
             eq: { ...d.eqDb },
             filter: d.filterValue,
-            level: d.level()
+            level: d.level(),
+            pfl: d.pfl
           }
-        : { id, trackId: null, loaded: false, loading: false, error: null, playing: false, position: 0, duration: 0, rate: 1, cuePoint: 0, loop: null, gain: 1, trim: 0, eq: { low: 0, mid: 0, high: 0 }, filter: 0, level: 0 };
+        : { id, trackId: null, loaded: false, loading: false, error: null, playing: false, position: 0, duration: 0, rate: 1, cuePoint: 0, loop: null, gain: 1, trim: 0, eq: { low: 0, mid: 0, high: 0 }, filter: 0, level: 0, pfl: false };
+    let cueMeter = 0;
+    if (this.ctx && this.cueAnalyser) {
+      this.cueAnalyser.getFloatTimeDomainData(this.cueMeterBuf);
+      for (let i = 0; i < this.cueMeterBuf.length; i++) cueMeter = Math.max(cueMeter, Math.abs(this.cueMeterBuf[i]));
+    }
     let masterLevel = 0;
     if (this.ctx && this.masterAnalyser) {
       this.masterAnalyser.getFloatTimeDomainData(this.meterBuf);
@@ -819,7 +1052,10 @@ export class AudioEngine {
       lastTakeover: this.lastTakeover,
       masterLevel: Math.min(1, masterLevel),
       sinkId: this.sinkId,
-      outputLatencyMs: this.ctx ? Math.round(((this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0)) * 1000) : null
+      outputLatencyMs: this.ctx ? Math.round(((this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0)) * 1000) : null,
+      cue: { mode: this.cueMode, sinkId: this.cueSinkId, active: this.cueActive, error: this.cueError, level: this.cueLevel, meter: Math.min(1, cueMeter) },
+      testTone: this.tone?.target ?? null,
+      output: this.outputInfo()
     };
   }
 }
