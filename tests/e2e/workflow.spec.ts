@@ -213,13 +213,49 @@ test('full workflow: import → play → search → AutoSet → save → restart
     eng.decks.B.pause();
   });
 
-  // 15. Settings, hardware (read-only), backups
+  // 15. Settings: overview, controller (real Web MIDI permission in this build), routing, readiness, diagnostics, backups
   await page.getByTestId('nav-settings').click();
+  await expect(page.getByTestId('controller-card')).toBeVisible();
+  await shot(page, '07-settings-1920');
+  await page.getByTestId('settings-nav-controller').click();
+  // MIDI access is requested automatically at startup; it must be granted (v0.1.0 failed here with NotAllowedError).
+  await expect(page.getByTestId('midi-state')).toHaveText('CONNECTED', { timeout: 15_000 });
+  const midiInfo = await page.evaluate(() => {
+    const m = (window as unknown as { __echoliveMidi: { ports: Array<{ kind: string; name: string }>; error: unknown; lastDiagnostic: unknown } }).__echoliveMidi;
+    return { ports: m.ports.map((p) => `${p.kind}:${p.name}`), error: m.error, last: m.lastDiagnostic };
+  });
+  console.log('E2E MIDI:', JSON.stringify(midiInfo));
+  expect(midiInfo.error).toBeNull();
+  await page.getByTestId('refresh-midi').click();
+  await page.getByTestId('disconnect-midi').click();
+  await expect(page.getByTestId('midi-state')).toHaveText('IDLE');
+  await page.getByTestId('connect-midi-2').click();
+  await expect(page.getByTestId('midi-state')).toHaveText('CONNECTED', { timeout: 15_000 });
+  await shot(page, '07b-settings-controller');
+  await page.getByTestId('settings-nav-mapping').click();
+  await expect(page.getByTestId('map-row-PLAY_A')).toBeVisible();
+  await page.getByTestId('settings-nav-audio').click();
+  await expect(page.getByTestId('routing-diagram')).toBeVisible();
+  await shot(page, '07c-settings-audio');
+  await page.getByTestId('settings-nav-readiness').click();
+  await expect(page.getByTestId('readiness-list')).toBeVisible();
+  await expect(page.getByTestId('ready-midi-permission')).toContainText('READY');
+  await shot(page, '07d-settings-readiness');
+  await page.getByTestId('settings-nav-diagnostics').click();
+  await page.getByTestId('diag-pnp').click();
   await page.getByTestId('scan-hardware').click();
   await expect(page.getByTestId('hardware-result')).toBeVisible({ timeout: 30_000 });
+  const perm = await page.evaluate(() => window.echolive.api.permissionLog());
+  expect(perm.some((p) => p.phase === 'request' && p.permission === 'midiSysex' && p.decision === 'allow')).toBe(true);
+  // Display density is persisted and applied.
+  await page.getByTestId('settings-nav-overview').click();
+  await page.getByTestId('density-comfortable').click();
+  await expect.poll(() => page.evaluate(() => (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom)).toBe('1.1');
+  await page.getByTestId('density-standard').click();
+  await expect.poll(() => page.evaluate(() => (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom)).toBe('1');
+  await page.getByTestId('settings-nav-backup').click();
   await page.getByTestId('create-backup').click();
   await expect.poll(async () => (await page.evaluate(() => window.echolive.api.listBackups())).length).toBeGreaterThan(0);
-  await shot(page, '07-settings-1920');
 
   // 16. Screenshots of every view at laptop and large sizes
   for (const [w, h] of [
@@ -231,6 +267,12 @@ test('full workflow: import → play → search → AutoSet → save → restart
     for (const view of ['home', 'library', 'autoset', 'prepare', 'perform', 'intel', 'settings']) {
       await page.getByTestId(`nav-${view}`).click();
       await shot(page, `view-${view}-${w}x${h}`);
+    }
+    if (w === 1366) {
+      for (const section of ['overview', 'readiness', 'controller', 'mapping', 'audio', 'diagnostics']) {
+        await page.getByTestId(`settings-nav-${section}`).click();
+        await shot(page, `settings-${section}-${w}x${h}`);
+      }
     }
   }
 

@@ -2,8 +2,10 @@
   Builds the Windows installer dist\EchoLive-Setup-<version>.exe (per-user NSIS, x64).
   The installer is NOT digitally signed unless you configure signing yourself; this script reports the real status.
   -SkipVerify : skip typecheck/lint/tests before packaging.
+  -OutDir     : output folder (default: dist). Packaging deletes and rewrites <OutDir>\win-unpacked, so the
+                script refuses to run while an EchoLive started from that folder is open.
 #>
-param([switch]$SkipVerify)
+param([switch]$SkipVerify, [string]$OutDir = 'dist')
 $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 
@@ -19,10 +21,18 @@ if (-not $SkipVerify) {
   Invoke-Npm @('run', 'test')
 }
 if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'resources\icon.ico'))) { Invoke-Npm @('run', 'icon') }
-Invoke-Npm @('run', 'dist')
+$outAbs = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot $OutDir))
+$unpacked = Join-Path $outAbs 'win-unpacked'
+$running = Get-Process -Name EchoLive -ErrorAction SilentlyContinue | Where-Object { $_.Path -and $_.Path.StartsWith($unpacked, [StringComparison]::OrdinalIgnoreCase) }
+if ($running) {
+  throw "EchoLive is running from $unpacked (PID $($running.Id -join ', ')). Close it first, or build elsewhere with -OutDir dist-new. Nothing was changed."
+}
+Invoke-Npm @('run', 'build')
+& npx electron-builder --win nsis "-c.directories.output=$OutDir"
+if ($LASTEXITCODE -ne 0) { throw "electron-builder failed ($LASTEXITCODE)" }
 
 $version = (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'package.json') -Raw | ConvertFrom-Json).version
-$setup = Join-Path $PSScriptRoot "dist\EchoLive-Setup-$version.exe"
+$setup = Join-Path $outAbs "EchoLive-Setup-$version.exe"
 if (-not (Test-Path -LiteralPath $setup)) { throw "Installer not found: $setup" }
 $sig = Get-AuthenticodeSignature -LiteralPath $setup
 $hash = Get-FileHash -LiteralPath $setup -Algorithm SHA256

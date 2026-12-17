@@ -106,7 +106,7 @@ export function ControllerSection() {
       <div className="grid gap-3 xl:grid-cols-2">
         <Card title="MIDI CONNECTION" accent="cyan">
           <div className="flex flex-wrap gap-2">
-            <Action testId="connect-midi-2" onClick={() => void midi.connect('user')} disabled={midi.state === 'requesting'}>
+            <Action testId="connect-midi-2" onClick={() => void midi.connect('user')} disabled={midi.state === 'requesting' || midi.state === 'connected'}>
               <PlugZap className="h-4 w-4" /> {midi.state === 'denied' || midi.state === 'error' ? 'RETRY' : 'CONNECT MIDI'}
             </Action>
             <Action tone="neutral" onClick={() => midi.refresh()} disabled={midi.state !== 'connected'} testId="refresh-midi">

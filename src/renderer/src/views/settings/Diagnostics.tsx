@@ -83,7 +83,7 @@ export function DiagnosticsSection() {
         </div>
       </Expander>
 
-      <Expander title="WINDOWS DEVICE INVENTORY (PNP)">
+      <Expander title="WINDOWS DEVICE INVENTORY (PNP)" testId="diag-pnp">
         <Btn size="xs" testId="scan-hardware" onClick={() => void scanPnp()} disabled={busy}>
           <RefreshCw className="h-3 w-3" /> RESCAN
         </Btn>

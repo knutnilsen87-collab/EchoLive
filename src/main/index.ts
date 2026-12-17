@@ -845,6 +845,8 @@ function createWindow(): void {
   const rendererIndex = join(import.meta.dirname, '../renderer/index.html');
   const devUrl = !app.isPackaged && process.env.ELECTRON_RENDERER_URL ? process.env.ELECTRON_RENDERER_URL : null;
   installPermissionHandlers(win, { rendererIndexPath: rendererIndex, devUrl, logsDir: paths.logs });
+  // Local crash diagnostics: a crashed renderer is recorded with Chromium's reason and exit code.
+  win.webContents.on('render-process-gone', (_e, d) => recordPermission({ source: 'main', phase: 'render-process-gone', detail: { reason: d.reason, exitCode: d.exitCode } }));
 
   if (devUrl) void win.loadURL(devUrl);
   else void win.loadFile(rendererIndex);

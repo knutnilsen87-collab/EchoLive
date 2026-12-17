@@ -20,6 +20,7 @@
 /rekordbox/
 node_modules/
 dist/
+dist-*/
 build/
 target/
 .vs/
@@ -29,6 +30,7 @@ Thumbs.db
 .DS_Store
 out/
 release/
+releases/
 .vite/
 test-results/
 playwright-report/
