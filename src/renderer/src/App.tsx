@@ -31,6 +31,11 @@ const NAV: Array<{ id: View; label: string; icon: typeof Disc; cls: string; titl
 
 export function App() {
   const { ready, view, setView, artistMode, assist, toasts, dismiss, searchOpen, matrixOpen, toast } = useStore();
+  const [guide, setGuide] = useState(() => localStorage.getItem(guideKey) !== 'off');
+  const toggleGuide = () => {
+    localStorage.setItem(guideKey, guide ? 'off' : 'on');
+    setGuide(!guide);
+  };
   const [dragOver, setDragOver] = useState(false);
   const [audioState, setAudioState] = useState(engine.ready);
 
@@ -39,6 +44,7 @@ export function App() {
       .getState()
       .boot()
       .then(() => {
+        if (localStorage.getItem(guideKey) !== 'off') useStore.setState({ view: 'home' });
         // Remember routing before audio starts, so every path that starts audio uses it.
         const st = useStore.getState().settings;
         if (st) {
@@ -226,13 +232,17 @@ export function App() {
           </div>
         </header>
 
+        {!artistMode && view !== 'perform' && view !== 'home' && <SessionGuide enabled={guide} toggle={toggleGuide} />}
         <main className="flex-1 min-h-0 overflow-hidden">
           <ErrorBoundary label={view} key={view}>
             <Suspense fallback={<div className="p-6 text-xs font-mono text-slate-500">Loading…</div>}>
               {artistMode || view === 'perform' ? (
                 <PerformView />
               ) : view === 'home' ? (
-                <HomeView />
+                <div className="h-full overflow-auto">
+                  <div className="px-4 pt-3"><SessionGuide enabled={guide} toggle={toggleGuide} /></div>
+                  <div className="h-auto"><HomeView /></div>
+                </div>
               ) : view === 'library' ? (
                 <LibraryView />
               ) : view === 'autoset' ? (
@@ -460,4 +470,47 @@ function MatrixModal() {
       </div>
     </Modal>
   );
+}
+
+const guideKey = 'echolive.showStartupGuide';
+
+function SessionGuide({ enabled, toggle }: { enabled: boolean; toggle: () => void }) {
+  const { tracks, sets, view, setView } = useStore();
+  const playable = tracks.filter((t) => t.playable && t.fileStatus === 'ok').length;
+  const saved = sets.filter((s) => s.currentVersionId).length;
+  const steps = [
+    ['library', 'Library', 'Double-click a track to hear it. Check that the right master is available.'],
+    ['autoset', 'AutoSet', 'Choose the length, pin your essentials, then generate and save a set.'],
+    ['prepare', 'Prepare', 'Select a saved set, listen to the first transition, then open it in Perform.'],
+    ['perform', 'Perform', 'Start in Manual. Check your levels before pressing Play.']
+  ] as const;
+  const next = playable < 2 ? 0 : saved ? 2 : 1;
+  const action = 'rounded-lg px-3 py-2 text-xs font-semibold border border-white/15 hover:bg-white/10 focus-visible:ring-2 focus-visible:ring-cyan-300';
+  if (view !== 'home') {
+    if (!enabled) return null;
+    const tip = steps.find(([page]) => page === view)?.[2] ??
+      (view === 'settings' ? 'Check Controller, Audio Routing and Live Readiness before a show.' : 'Review analysis confidence before relying on a suggested key.');
+    return <div className="shrink-0 flex items-center gap-3 px-4 py-1.5 bg-cyan-400/5 border-b border-white/10 text-xs text-slate-200">
+      <button className="text-cyan-300 shrink-0" onClick={() => setView('home')}>← Guide</button>
+      <span className="flex-1">{tip}</span>
+      <button aria-label="Hide guide until enabled on Home" onClick={toggle}>Dismiss</button>
+    </div>;
+  }
+  if (!enabled) return <div className="flex justify-end px-4 pt-2"><button className={action} onClick={toggle}>Show startup guide</button></div>;
+  return <section aria-label="Getting started" data-testid="session-guide" className="w-full max-w-5xl mx-auto rounded-2xl border border-cyan-300/20 bg-gradient-to-r from-cyan-400/10 to-purple-500/10 p-4 space-y-3">
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="font-display text-lg text-white">Welcome to EchoLive</h2>
+      <button className="text-xs text-slate-300 hover:text-white" onClick={toggle}>Hide on startup</button>
+    </div>
+    <p className="text-sm text-slate-200">{playable} playable · {saved} saved sets · {next === 0 ? 'Add at least two playable tracks below to try a transition.' : next === 1 ? 'Start with a short set. You can change the order before you play.' : 'Choose a saved set in Prepare to rehearse your first transition.'}</p>
+    <nav aria-label="Set workflow" className="grid grid-cols-2 md:grid-cols-4 gap-2">
+      {steps.map(([page, title, tip], i) => (
+        <button key={page} title={tip} onClick={() => setView(page)}
+          className={action + (i === next && playable >= 2 ? ' bg-cyan-300 text-slate-950 hover:bg-cyan-200' : ' text-slate-100')}>
+          {i + 1} · {title}
+        </button>
+      ))}
+    </nav>
+    <button className="text-xs text-cyan-200 hover:underline" onClick={() => setView('settings')}>Using your XDJ-RX? Check controller and audio →</button>
+  </section>;
 }
