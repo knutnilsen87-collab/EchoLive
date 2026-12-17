@@ -1,0 +1,784 @@
+// EchoLive audio engine (Web Audio, default system output unless a sink is chosen).
+//
+// Signal path per deck: AudioBufferSource -> trim -> low/mid/high EQ -> colour filter -> channel fader
+//                       -> crossfader gain -> master gain -> safety limiter -> output
+//
+// Design notes
+// - Decks decode the whole file into an AudioBuffer. This gives sample-accurate scheduled starts,
+//   seamless loops (loopStart/loopEnd) and transitions scheduled on the audio clock.
+// - Automation (transitions, bass swaps) is scheduled with AudioParam ramps. TAKE OVER calls
+//   cancelAndHoldAtTime so the audible level stays exactly where it is (no jump).
+// - This is a preliminary backend. It is not ASIO / low-latency and has no key lock; tempo changes pitch.
+//   The interface (AudioBackend) allows a native engine later without UI changes.
+
+import type { TransitionPlan } from '@shared/types';
+
+export type DeckId = 'A' | 'B';
+
+export interface DeckSnapshot {
+  id: DeckId;
+  trackId: string | null;
+  loaded: boolean;
+  loading: boolean;
+  error: string | null;
+  playing: boolean;
+  position: number;
+  duration: number;
+  rate: number;
+  cuePoint: number;
+  loop: { start: number; end: number; passesLeft: number | null; exitPending: boolean } | null;
+  gain: number; // channel fader 0..1
+  trim: number; // dB
+  eq: { low: number; mid: number; high: number }; // dB
+  filter: number; // -1 (LPF) .. 0 .. +1 (HPF)
+  level: number; // 0..1 meter
+}
+
+export interface AutomationInfo {
+  id: number;
+  kind: 'transition' | 'bass_swap' | 'showtime';
+  label: string;
+  startCtx: number;
+  endCtx: number;
+  from: DeckId;
+  to: DeckId;
+  template: TransitionPlan['template'];
+}
+
+export interface EngineSnapshot {
+  ready: boolean;
+  state: AudioContextState | 'none';
+  crossfader: number; // 0 = A, 1 = B
+  master: number;
+  muted: boolean;
+  micDuck: boolean;
+  decks: Record<DeckId, DeckSnapshot>;
+  automation: AutomationInfo | null;
+  automationProgress: number;
+  lastTakeover: number | null;
+  masterLevel: number;
+  sinkId: string;
+  outputLatencyMs: number | null;
+}
+
+const EQ_KILL_DB = -26;
+
+function dbToGain(db: number): number {
+  return Math.pow(10, db / 20);
+}
+
+class Deck {
+  readonly trim: GainNode;
+  readonly low: BiquadFilterNode;
+  readonly mid: BiquadFilterNode;
+  readonly high: BiquadFilterNode;
+  readonly filterNode: BiquadFilterNode;
+  readonly fader: GainNode;
+  readonly xfade: GainNode;
+  readonly analyser: AnalyserNode;
+  buffer: AudioBuffer | null = null;
+  trackId: string | null = null;
+  source: AudioBufferSourceNode | null = null;
+  playing = false;
+  loading = false;
+  error: string | null = null;
+  // position anchor
+  private anchorCtx = 0;
+  private anchorPos = 0;
+  rate = 1;
+  cuePoint = 0;
+  loop: { start: number; end: number; passesLeft: number | null; exitPending: boolean } | null = null;
+  gainValue = 1;
+  trimDb = 0;
+  eqDb = { low: 0, mid: 0, high: 0 };
+  filterValue = 0;
+  private meterBuf = new Float32Array(1024);
+  private loadToken = 0;
+
+  constructor(
+    readonly id: DeckId,
+    private ctx: AudioContext,
+    dest: AudioNode
+  ) {
+    this.trim = ctx.createGain();
+    this.low = ctx.createBiquadFilter();
+    this.low.type = 'lowshelf';
+    this.low.frequency.value = 200;
+    this.mid = ctx.createBiquadFilter();
+    this.mid.type = 'peaking';
+    this.mid.frequency.value = 1000;
+    this.mid.Q.value = 0.9;
+    this.high = ctx.createBiquadFilter();
+    this.high.type = 'highshelf';
+    this.high.frequency.value = 4000;
+    this.filterNode = ctx.createBiquadFilter();
+    this.filterNode.type = 'lowpass';
+    this.filterNode.frequency.value = 22000;
+    this.filterNode.Q.value = 0.7;
+    this.fader = ctx.createGain();
+    this.xfade = ctx.createGain();
+    this.analyser = ctx.createAnalyser();
+    this.analyser.fftSize = 1024;
+    this.trim.connect(this.low).connect(this.mid).connect(this.high).connect(this.filterNode).connect(this.fader).connect(this.xfade).connect(dest);
+    this.fader.connect(this.analyser);
+  }
+
+  get duration(): number {
+    return this.buffer?.duration ?? 0;
+  }
+
+  position(at = this.ctx.currentTime): number {
+    if (!this.playing) return this.anchorPos;
+    const raw = this.anchorPos + Math.max(0, at - this.anchorCtx) * this.rate;
+    if (this.loop && raw >= this.loop.end && this.anchorPos < this.loop.end) {
+      const len = this.loop.end - this.loop.start;
+      return this.loop.start + ((raw - this.loop.end) % len);
+    }
+    return Math.min(raw, this.duration);
+  }
+
+  /** Number of completed loop wraps since the loop was set (used for BUY TIME counting). */
+  loopWraps(at = this.ctx.currentTime): number {
+    if (!this.playing || !this.loop) return 0;
+    const raw = this.anchorPos + Math.max(0, at - this.anchorCtx) * this.rate;
+    if (raw < this.loop.end) return 0;
+    return 1 + Math.floor((raw - this.loop.end) / (this.loop.end - this.loop.start));
+  }
+
+  level(): number {
+    if (!this.playing) return 0;
+    this.analyser.getFloatTimeDomainData(this.meterBuf);
+    let pk = 0;
+    for (let i = 0; i < this.meterBuf.length; i++) pk = Math.max(pk, Math.abs(this.meterBuf[i]));
+    return Math.min(1, pk);
+  }
+
+  async load(trackId: string, url: string): Promise<void> {
+    const token = ++this.loadToken;
+    this.stopSource();
+    this.playing = false;
+    this.loading = true;
+    this.error = null;
+    this.trackId = trackId;
+    this.buffer = null;
+    this.loop = null;
+    this.anchorPos = 0;
+    this.cuePoint = 0;
+    try {
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(res.status === 404 ? 'Audio file not found' : `Could not read audio (${res.status})`);
+      const data = await res.arrayBuffer();
+      const buf = await this.ctx.decodeAudioData(data);
+      if (token !== this.loadToken) return;
+      this.buffer = buf;
+    } catch (err) {
+      if (token !== this.loadToken) return;
+      this.error = (err as Error).message || 'Could not decode audio';
+      this.trackId = null;
+      throw err;
+    } finally {
+      if (token === this.loadToken) this.loading = false;
+    }
+  }
+
+  unload(): void {
+    this.loadToken++;
+    this.stopSource();
+    this.playing = false;
+    this.buffer = null;
+    this.trackId = null;
+    this.loop = null;
+    this.anchorPos = 0;
+  }
+
+  private stopSource(at?: number): void {
+    if (this.source) {
+      try {
+        this.source.onended = null;
+        this.source.stop(at);
+      } catch {
+        /* already stopped */
+      }
+      this.source.disconnect();
+      this.source = null;
+    }
+  }
+
+  play(at = this.ctx.currentTime, from?: number): void {
+    if (!this.buffer) return;
+    const pos = Math.max(0, Math.min(from ?? this.position(), this.duration - 0.01));
+    this.stopSource();
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.buffer;
+    src.playbackRate.value = this.rate;
+    if (this.loop) {
+      src.loop = true;
+      src.loopStart = this.loop.start;
+      src.loopEnd = this.loop.end;
+    }
+    src.connect(this.trim);
+    src.onended = () => {
+      if (this.source === src) {
+        this.playing = false;
+        this.anchorPos = this.duration;
+        this.source = null;
+      }
+    };
+    src.start(at, pos);
+    this.source = src;
+    this.anchorCtx = at;
+    this.anchorPos = pos;
+    this.playing = true;
+  }
+
+  pause(at = this.ctx.currentTime): void {
+    if (!this.playing) return;
+    const pos = this.position(at);
+    this.stopSource(at);
+    this.playing = false;
+    this.anchorPos = pos;
+  }
+
+  seek(sec: number): void {
+    const s = Math.max(0, Math.min(sec, Math.max(0, this.duration - 0.01)));
+    if (this.loop && (s < this.loop.start || s >= this.loop.end)) this.loop = null;
+    if (this.playing) this.play(this.ctx.currentTime, s);
+    else this.anchorPos = s;
+  }
+
+  setRate(r: number): void {
+    const now = this.ctx.currentTime;
+    const pos = this.position(now);
+    this.rate = Math.max(0.5, Math.min(1.5, r));
+    if (this.source) this.source.playbackRate.setValueAtTime(this.rate, now);
+    this.anchorCtx = now;
+    this.anchorPos = pos;
+    this.reanchorLoop(pos);
+  }
+
+  private reanchorLoop(pos: number): void {
+    // After a wrap the anchor must be inside the loop so position() stays correct.
+    if (this.loop && pos >= this.loop.start && pos < this.loop.end) this.anchorPos = pos;
+  }
+
+  setLoop(start: number, end: number, passes: number | null): void {
+    const now = this.ctx.currentTime;
+    const pos = this.position(now);
+    this.loop = { start, end, passesLeft: passes, exitPending: false };
+    this.anchorCtx = now;
+    this.anchorPos = pos;
+    if (this.source) {
+      this.source.loopStart = start;
+      this.source.loopEnd = end;
+      this.source.loop = true;
+    }
+  }
+
+  /** Leaves the loop seamlessly: playback continues past loop end on the current pass. */
+  exitLoop(): void {
+    if (!this.loop) return;
+    const now = this.ctx.currentTime;
+    const pos = this.position(now);
+    if (this.source) this.source.loop = false;
+    this.loop = null;
+    this.anchorCtx = now;
+    this.anchorPos = pos;
+  }
+}
+
+export class AudioEngine {
+  ctx: AudioContext | null = null;
+  private masterGain!: GainNode;
+  private duckGain!: GainNode;
+  private limiter!: DynamicsCompressorNode;
+  private masterAnalyser!: AnalyserNode;
+  decks!: Record<DeckId, Deck>;
+  crossfader = 0;
+  master = 0.85;
+  muted = false;
+  micDuck = false;
+  automation: AutomationInfo | null = null;
+  private automationTimers: number[] = [];
+  private automationSeq = 0;
+  lastTakeover: number | null = null;
+  sinkId = '';
+  private listeners = new Set<() => void>();
+  private meterBuf = new Float32Array(1024);
+  private loopTimers: Record<DeckId, number | null> = { A: null, B: null };
+
+  // ---------------------------------------------------------------- lifecycle
+
+  /** Must be called from a user gesture (browser autoplay policy). */
+  async init(): Promise<void> {
+    if (this.ctx) {
+      if (this.ctx.state === 'suspended') await this.ctx.resume();
+      return;
+    }
+    const ctx = new AudioContext({ latencyHint: 'interactive' });
+    this.ctx = ctx;
+    this.limiter = ctx.createDynamicsCompressor();
+    // Safety limiter against clipping: fast, hard knee, near 0 dBFS.
+    this.limiter.threshold.value = -1.5;
+    this.limiter.knee.value = 0;
+    this.limiter.ratio.value = 20;
+    this.limiter.attack.value = 0.002;
+    this.limiter.release.value = 0.12;
+    this.masterGain = ctx.createGain();
+    this.masterGain.gain.value = this.master;
+    this.duckGain = ctx.createGain();
+    this.masterAnalyser = ctx.createAnalyser();
+    this.masterAnalyser.fftSize = 1024;
+    this.duckGain.connect(this.masterGain).connect(this.limiter).connect(ctx.destination);
+    this.limiter.connect(this.masterAnalyser);
+    this.decks = { A: new Deck('A', ctx, this.duckGain), B: new Deck('B', ctx, this.duckGain) };
+    this.applyCrossfader(this.crossfader, 0);
+    if (ctx.state === 'suspended') await ctx.resume();
+    if (this.sinkId) await this.setSink(this.sinkId).catch(() => undefined);
+    this.emit();
+  }
+
+  get ready(): boolean {
+    return !!this.ctx && this.ctx.state === 'running';
+  }
+
+  subscribe(fn: () => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  private emit(): void {
+    for (const l of this.listeners) l();
+  }
+
+  async setSink(deviceId: string): Promise<void> {
+    this.sinkId = deviceId;
+    const c = this.ctx as AudioContext & { setSinkId?: (id: string) => Promise<void> };
+    if (c?.setSinkId) await c.setSinkId(deviceId);
+    this.emit();
+  }
+
+  // ---------------------------------------------------------------- deck control
+
+  async load(deck: DeckId, trackId: string): Promise<void> {
+    await this.init();
+    const d = this.decks[deck];
+    if (this.automation && (this.automation.from === deck || this.automation.to === deck)) {
+      throw new Error(`Deck ${deck} is part of an active transition. Use TAKE OVER first.`);
+    }
+    if (d.playing && this.deckAudible(deck)) throw new Error(`Deck ${deck} is playing on air. Pause it or bring its fader down first.`);
+    const p = d.load(trackId, `echolive-media://track/${encodeURIComponent(trackId)}`);
+    this.emit();
+    try {
+      await p;
+    } finally {
+      this.emit();
+    }
+  }
+
+  deckAudible(deck: DeckId): boolean {
+    const d = this.decks?.[deck];
+    if (!d || !d.playing) return false;
+    const x = deck === 'A' ? Math.cos((this.crossfader * Math.PI) / 2) : Math.sin((this.crossfader * Math.PI) / 2);
+    return d.gainValue * x > 0.05 && !this.muted && this.master > 0.01;
+  }
+
+  async togglePlay(deck: DeckId): Promise<void> {
+    await this.init();
+    const d = this.decks[deck];
+    if (!d.buffer) return;
+    if (d.playing) d.pause();
+    else {
+      if (d.position() >= d.duration - 0.05) d.seek(d.cuePoint);
+      d.play();
+    }
+    this.emit();
+  }
+
+  cue(deck: DeckId): void {
+    const d = this.decks?.[deck];
+    if (!d?.buffer) return;
+    if (d.playing) {
+      d.pause();
+      d.seek(d.cuePoint);
+    } else {
+      // set cue at current position (CDJ-style when paused)
+      d.cuePoint = d.position();
+    }
+    this.emit();
+  }
+
+  seek(deck: DeckId, sec: number): void {
+    this.decks?.[deck]?.seek(sec);
+    this.emit();
+  }
+
+  setRate(deck: DeckId, rate: number): void {
+    this.decks?.[deck]?.setRate(rate);
+    this.emit();
+  }
+
+  setDeckGain(deck: DeckId, v: number): void {
+    const d = this.decks?.[deck];
+    if (!d || !this.ctx) return;
+    d.gainValue = Math.max(0, Math.min(1, v));
+    d.fader.gain.cancelScheduledValues(this.ctx.currentTime);
+    d.fader.gain.setTargetAtTime(d.gainValue, this.ctx.currentTime, 0.01);
+    this.emit();
+  }
+
+  setTrim(deck: DeckId, db: number): void {
+    const d = this.decks?.[deck];
+    if (!d || !this.ctx) return;
+    d.trimDb = Math.max(-12, Math.min(9, db));
+    d.trim.gain.setTargetAtTime(dbToGain(d.trimDb), this.ctx.currentTime, 0.01);
+    this.emit();
+  }
+
+  setEq(deck: DeckId, band: 'low' | 'mid' | 'high', db: number): void {
+    const d = this.decks?.[deck];
+    if (!d || !this.ctx) return;
+    if (this.automation && band === 'low' && (this.automation.from === deck || this.automation.to === deck)) return; // owned by automation
+    d.eqDb[band] = Math.max(EQ_KILL_DB, Math.min(6, db));
+    const node = d[band];
+    node.gain.cancelScheduledValues(this.ctx.currentTime);
+    node.gain.setTargetAtTime(d.eqDb[band], this.ctx.currentTime, 0.01);
+    this.emit();
+  }
+
+  setFilter(deck: DeckId, v: number): void {
+    const d = this.decks?.[deck];
+    if (!d || !this.ctx) return;
+    d.filterValue = Math.max(-1, Math.min(1, v));
+    const now = this.ctx.currentTime;
+    const f = d.filterNode;
+    if (d.filterValue < -0.03) {
+      f.type = 'lowpass';
+      f.frequency.setTargetAtTime(Math.max(150, 20000 * Math.pow(1 + d.filterValue, 2.5)), now, 0.02);
+      f.Q.setTargetAtTime(1.2, now, 0.02);
+    } else if (d.filterValue > 0.03) {
+      f.type = 'highpass';
+      f.frequency.setTargetAtTime(20 + Math.pow(d.filterValue, 2.2) * 6000, now, 0.02);
+      f.Q.setTargetAtTime(1.2, now, 0.02);
+    } else {
+      f.type = 'lowpass';
+      f.frequency.setTargetAtTime(22000, now, 0.02);
+      f.Q.setTargetAtTime(0.7, now, 0.02);
+    }
+    this.emit();
+  }
+
+  /** Equal-power crossfader. x: 0 = deck A only, 1 = deck B only. */
+  setCrossfader(x: number): void {
+    if (this.automation) return; // automation owns the crossfader until TAKE OVER
+    this.applyCrossfader(Math.max(0, Math.min(1, x)), 0.008);
+    this.emit();
+  }
+
+  private applyCrossfader(x: number, tc: number): void {
+    this.crossfader = x;
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const a = Math.cos((x * Math.PI) / 2);
+    const b = Math.sin((x * Math.PI) / 2);
+    for (const [d, g] of [
+      [this.decks.A, a],
+      [this.decks.B, b]
+    ] as const) {
+      d.xfade.gain.cancelScheduledValues(now);
+      if (tc > 0) d.xfade.gain.setTargetAtTime(g, now, tc);
+      else d.xfade.gain.setValueAtTime(g, now);
+    }
+  }
+
+  setMaster(v: number): void {
+    this.master = Math.max(0, Math.min(1, v));
+    if (this.ctx) this.masterGain.gain.setTargetAtTime(this.muted ? 0 : this.master, this.ctx.currentTime, 0.015);
+    this.emit();
+  }
+
+  setMuted(m: boolean): void {
+    this.muted = m;
+    this.setMaster(this.master);
+  }
+
+  /** MIC MOMENT: ducks the music by 8 dB with a gentle ramp. Microphone routing itself is not handled. */
+  setMicDuck(on: boolean): void {
+    this.micDuck = on;
+    if (this.ctx) this.duckGain.gain.setTargetAtTime(on ? dbToGain(-8) : 1, this.ctx.currentTime, 0.25);
+    this.emit();
+  }
+
+  // ---------------------------------------------------------------- loops (BUY TIME)
+
+  /**
+   * Starts a beat-grid loop containing the current position: `bars` long, repeated `passes` times,
+   * then leaves the loop seamlessly at the loop end. Requires tempo and first-beat data.
+   */
+  startGridLoop(deck: DeckId, bpm: number, firstBeat: number, bars = 4, passes: number | null = 4): { start: number; end: number } | null {
+    const d = this.decks?.[deck];
+    if (!d?.buffer || !d.playing || !this.ctx) return null;
+    const barLen = (4 * 60) / bpm;
+    const pos = d.position();
+    const k = Math.floor((pos - firstBeat) / barLen);
+    let start = firstBeat + (k - bars + 1) * barLen;
+    let end = firstBeat + (k + 1) * barLen;
+    if (start < 0) {
+      start = firstBeat + Math.max(0, k) * barLen;
+      end = start + bars * barLen;
+    }
+    if (end > d.duration - 0.05 || end - start < 0.25) return null;
+    d.setLoop(start, end, passes);
+    this.scheduleLoopExit(deck);
+    this.emit();
+    return { start, end };
+  }
+
+  private scheduleLoopExit(deck: DeckId): void {
+    const d = this.decks[deck];
+    if (this.loopTimers[deck]) window.clearInterval(this.loopTimers[deck]!);
+    this.loopTimers[deck] = window.setInterval(() => {
+      if (!d.loop) {
+        window.clearInterval(this.loopTimers[deck]!);
+        this.loopTimers[deck] = null;
+        return;
+      }
+      // Exit during the final pass so playback runs straight through the loop end.
+      const done = d.loopWraps();
+      if ((d.loop.passesLeft !== null && done >= d.loop.passesLeft - 1) || d.loop.exitPending) {
+        const pos = d.position();
+        const len = d.loop.end - d.loop.start;
+        if (pos >= d.loop.start + len * 0.02 && pos < d.loop.end - 0.03) {
+          d.exitLoop();
+          this.emit();
+        }
+      }
+    }, 25);
+  }
+
+  /** Requests an exit at the end of the current loop pass (phrase-aligned for grid loops). */
+  requestLoopExit(deck: DeckId): void {
+    const d = this.decks?.[deck];
+    if (d?.loop) {
+      d.loop.exitPending = true;
+      this.emit();
+    }
+  }
+
+  extendLoop(deck: DeckId, passes: number): void {
+    const d = this.decks?.[deck];
+    if (d?.loop && d.loop.passesLeft !== null) {
+      d.loop.passesLeft += passes;
+      d.loop.exitPending = false;
+      this.emit();
+    }
+  }
+
+  /** TAKE OVER keeps an active loop running; the DJ chooses the exit. */
+  holdLoop(deck: DeckId): void {
+    const d = this.decks?.[deck];
+    if (d?.loop) {
+      d.loop.passesLeft = null;
+      d.loop.exitPending = false;
+    }
+  }
+
+  loopPassesDone(deck: DeckId): number {
+    return this.decks?.[deck]?.loopWraps() ?? 0;
+  }
+
+  // ---------------------------------------------------------------- transitions (Assist)
+
+  /**
+   * Runs a prepared transition from `from` to `to`, starting at ctx time `startAt` (default: now + 50 ms).
+   * The incoming deck starts at plan.inStartSec. Equal-power crossfade; smooth blends swap bass at bassSwapAt.
+   * Returns the automation id. Nothing starts unless this is called explicitly.
+   */
+  async runTransition(from: DeckId, to: DeckId, plan: Pick<TransitionPlan, 'template' | 'durationSec' | 'bassSwapAt' | 'inStartSec'>, startAt?: number, label = 'Transition'): Promise<number> {
+    await this.init();
+    const ctx = this.ctx!;
+    const A = this.decks[from];
+    const B = this.decks[to];
+    if (!B.buffer) throw new Error(`Load a track on deck ${to} first.`);
+    if (this.automation) throw new Error('Another automation is running. Use TAKE OVER first.');
+    const t0 = Math.max(startAt ?? ctx.currentTime + 0.05, ctx.currentTime + 0.02);
+    const dur = plan.template === 'cut' ? 0.03 : Math.max(0.5, plan.durationSec);
+    const t1 = t0 + dur;
+    const id = ++this.automationSeq;
+
+    // incoming deck: full channel fader, start at its in-point exactly at t0
+    B.gainValue = Math.max(B.gainValue, 0.9);
+    B.fader.gain.setValueAtTime(B.gainValue, ctx.currentTime);
+    if (!A.gainValue) A.gainValue = 0.9;
+    if (!B.playing) B.play(t0, plan.inStartSec);
+    // crossfader: from current position towards `to`
+    const x0 = this.crossfader;
+    const x1 = to === 'B' ? 1 : 0;
+    const steps = 256;
+    const curveA = new Float32Array(steps);
+    const curveB = new Float32Array(steps);
+    for (let i = 0; i < steps; i++) {
+      const x = x0 + (x1 - x0) * (i / (steps - 1));
+      curveA[i] = Math.cos((x * Math.PI) / 2);
+      curveB[i] = Math.sin((x * Math.PI) / 2);
+    }
+    for (const [d, c] of [
+      [this.decks.A, curveA],
+      [this.decks.B, curveB]
+    ] as const) {
+      d.xfade.gain.cancelScheduledValues(ctx.currentTime);
+      d.xfade.gain.setValueAtTime(d === this.decks.A ? Math.cos((x0 * Math.PI) / 2) : Math.sin((x0 * Math.PI) / 2), ctx.currentTime);
+      d.xfade.gain.setValueCurveAtTime(c, t0, dur);
+    }
+    // bass swap for smooth blends: incoming bass killed until the swap point
+    if (plan.template === 'smooth_blend') {
+      const ts = t0 + dur * Math.max(0.1, Math.min(0.9, plan.bassSwapAt));
+      B.low.gain.cancelScheduledValues(ctx.currentTime);
+      B.low.gain.setValueAtTime(EQ_KILL_DB, ctx.currentTime);
+      B.low.gain.setValueAtTime(EQ_KILL_DB, ts);
+      B.low.gain.linearRampToValueAtTime(B.eqDb.low, ts + 0.12);
+      A.low.gain.cancelScheduledValues(ctx.currentTime);
+      A.low.gain.setValueAtTime(A.eqDb.low, ts);
+      A.low.gain.linearRampToValueAtTime(EQ_KILL_DB, ts + 0.12);
+    }
+    this.automation = { id, kind: 'transition', label, startCtx: t0, endCtx: t1, from, to, template: plan.template };
+    // completion: stop outgoing deck, restore its EQ, crossfader now belongs to `to`
+    const ms = (t1 - ctx.currentTime) * 1000 + 120;
+    this.automationTimers.push(
+      window.setTimeout(() => {
+        if (this.automation?.id !== id) return;
+        this.crossfader = x1;
+        A.pause();
+        A.low.gain.cancelScheduledValues(ctx.currentTime);
+        A.low.gain.setValueAtTime(A.eqDb.low, ctx.currentTime);
+        B.low.gain.cancelScheduledValues(ctx.currentTime);
+        B.low.gain.setValueAtTime(B.eqDb.low, ctx.currentTime);
+        this.automation = null;
+        this.clearTimers();
+        this.emit();
+      }, ms)
+    );
+    this.emit();
+    return id;
+  }
+
+  /** Quick bass swap between two playing decks over ~1 beat. */
+  bassSwap(from: DeckId, to: DeckId, seconds = 0.5): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const A = this.decks[from];
+    const B = this.decks[to];
+    A.low.gain.cancelScheduledValues(now);
+    A.low.gain.setValueAtTime(A.low.gain.value, now);
+    A.low.gain.linearRampToValueAtTime(EQ_KILL_DB, now + seconds);
+    A.eqDb.low = EQ_KILL_DB;
+    B.low.gain.cancelScheduledValues(now);
+    B.low.gain.setValueAtTime(B.low.gain.value, now);
+    B.low.gain.linearRampToValueAtTime(0, now + seconds);
+    B.eqDb.low = 0;
+    this.emit();
+  }
+
+  automationProgress(): number {
+    if (!this.automation || !this.ctx) return 0;
+    const { startCtx, endCtx } = this.automation;
+    return Math.max(0, Math.min(1, (this.ctx.currentTime - startCtx) / Math.max(0.001, endCtx - startCtx)));
+  }
+
+  private clearTimers(): void {
+    for (const t of this.automationTimers) window.clearTimeout(t);
+    this.automationTimers = [];
+  }
+
+  /**
+   * TAKE OVER: cancels active and pending automation, holding every automated parameter at its current
+   * audible value. Manual controls are re-synced to those values so the next move starts from there.
+   * Cancelled automation never restarts by itself. Active loops are kept (the DJ chooses the exit).
+   */
+  takeOver(): { cancelled: boolean; crossfader: number } {
+    const ctx = this.ctx;
+    const hadAutomation = !!this.automation;
+    this.clearTimers();
+    if (!ctx) return { cancelled: false, crossfader: this.crossfader };
+    const now = ctx.currentTime;
+    if (this.automation) {
+      const a = this.automation;
+      const p = this.automationProgress();
+      // If the transition had not started yet, the incoming deck was scheduled: stop it silently.
+      if (p <= 0 && now < a.startCtx) {
+        this.decks[a.to].pause();
+      }
+      const x1 = a.to === 'B' ? 1 : 0;
+      const x0 = this.crossfader;
+      const x = now < a.startCtx ? x0 : x0 + (x1 - x0) * p;
+      for (const d of [this.decks.A, this.decks.B]) {
+        d.xfade.gain.cancelAndHoldAtTime(now);
+        d.low.gain.cancelAndHoldAtTime(now);
+      }
+      this.crossfader = x;
+      // Sync manual EQ state to held values (rounded), so later moves are smooth.
+      for (const d of [this.decks.A, this.decks.B]) d.eqDb.low = Math.max(EQ_KILL_DB, Math.min(6, d.low.gain.value));
+    }
+    for (const id of ['A', 'B'] as DeckId[]) this.holdLoop(id);
+    this.automation = null;
+    this.lastTakeover = performance.now();
+    this.emit();
+    return { cancelled: hadAutomation, crossfader: this.crossfader };
+  }
+
+  // ---------------------------------------------------------------- snapshot
+
+  snapshot(): EngineSnapshot {
+    const deckSnap = (d: Deck | undefined, id: DeckId): DeckSnapshot =>
+      d
+        ? {
+            id,
+            trackId: d.trackId,
+            loaded: !!d.buffer,
+            loading: d.loading,
+            error: d.error,
+            playing: d.playing,
+            position: d.position(),
+            duration: d.duration,
+            rate: d.rate,
+            cuePoint: d.cuePoint,
+            loop: d.loop ? { ...d.loop } : null,
+            gain: d.gainValue,
+            trim: d.trimDb,
+            eq: { ...d.eqDb },
+            filter: d.filterValue,
+            level: d.level()
+          }
+        : { id, trackId: null, loaded: false, loading: false, error: null, playing: false, position: 0, duration: 0, rate: 1, cuePoint: 0, loop: null, gain: 1, trim: 0, eq: { low: 0, mid: 0, high: 0 }, filter: 0, level: 0 };
+    let masterLevel = 0;
+    if (this.ctx && this.masterAnalyser) {
+      this.masterAnalyser.getFloatTimeDomainData(this.meterBuf);
+      for (let i = 0; i < this.meterBuf.length; i++) masterLevel = Math.max(masterLevel, Math.abs(this.meterBuf[i]));
+    }
+    const p = this.automationProgress();
+    let xf = this.crossfader;
+    if (this.automation && this.ctx && this.ctx.currentTime >= this.automation.startCtx) {
+      const x1 = this.automation.to === 'B' ? 1 : 0;
+      xf = this.crossfader + (x1 - this.crossfader) * p;
+    }
+    return {
+      ready: this.ready,
+      state: this.ctx?.state ?? 'none',
+      crossfader: xf,
+      master: this.master,
+      muted: this.muted,
+      micDuck: this.micDuck,
+      decks: { A: deckSnap(this.decks?.A, 'A'), B: deckSnap(this.decks?.B, 'B') },
+      automation: this.automation ? { ...this.automation } : null,
+      automationProgress: p,
+      lastTakeover: this.lastTakeover,
+      masterLevel: Math.min(1, masterLevel),
+      sinkId: this.sinkId,
+      outputLatencyMs: this.ctx ? Math.round(((this.ctx.outputLatency || 0) + (this.ctx.baseLatency || 0)) * 1000) : null
+    };
+  }
+}
+
+export const engine = new AudioEngine();
+
+// Exposed for automated interface tests (read-only use).
+(window as unknown as { __echoliveEngine?: AudioEngine }).__echoliveEngine = engine;
