@@ -52,6 +52,8 @@ export type MidiHandler = (msg: ParsedMidi, port: MidiPortInfo) => string | null
 const CONTROLLER_RE = /XDJ-RX(?!\d)/i;
 
 export class MidiManager {
+  /** Active MIDI backend. A native fallback would report itself here behind the same interface. */
+  readonly backend = 'web-midi' as const;
   state: MidiConnState = 'idle';
   error: { name: string; message: string } | null = null;
   ports: MidiPortInfo[] = [];

@@ -1,4 +1,4 @@
-# Implementeringsstatus – EchoLive 0.1.0
+# Implementeringsstatus – EchoLive 0.2.0
 
 Sist oppdatert: 2026-12-17. Gren: `feature/echolive-pioneer-v0.2.0` (bygger på `feature/echolive-foundation-v0.1.0`).
 
@@ -30,26 +30,40 @@ Verifikasjonsnivå holdes atskilt: **Simulert** / **Programvaretestet** / **Fysi
 | rekordbox XML, M3U8, EchoLive JSON (rundtur, æøå-stier, cues bevares) | VERIFIED | Enhetstester | Ikke testet mot en ekte rekordbox-installasjon |
 | Sikkerhetskopi, validering, gjenoppretting, helsesjekk, relink | IMPLEMENTED | Delvis enhetstestet | Frakoblet disk merkes offline, slettes aldri |
 | Virtualiserte lister | IMPLEMENTED | | |
-| Maskinvareside (PnP-oppslag, Web MIDI-monitor kun lesing) | IMPLEMENTED | Programvaretestet | Ingen MIDI sendes |
+| Web MIDI-tillatelse (rettet: Chromium ber om `midiSysex`) | VERIFIED | e2e dev + pakket, ekte XDJ-RX-port oppført | Snevert avgrenset, logges lokalt |
+| CONNECT/RETRY/REFRESH/DISCONNECT/RECONNECT, tilstand, feildetaljer, enhetsendringer | VERIFIED | e2e + simulert | |
+| MIDI-monitor (filtre, pause, tøm, kopier/eksporter, struping, ringbuffer) | IMPLEMENTED | Simulert | Ingen ekte meldinger mottatt ennå |
+| MIDI Learn og profil «Pioneer XDJ-RX Original» (statuser, duplikater, lagring) | IMPLEMENTED | Simulert + lagring testet | **Ingen kartlegging fysisk lært/verifisert** |
+| MIDI-ruter (soft takeover, manuell prioritet, aldri lasting på spillende deck, Cheat Deck-lag) | IMPLEMENTED | Simulert | |
+| Native MIDI-reserve | NOT STARTED (vurdert) | | Ikke nødvendig; se ARCHITECTURE.md |
+| Lyddiagnose (endepunkter, formater, ASIO, drivere) | VERIFIED | Programvaretestet på maskinen | Kun lesing |
+| Audio Routing Center (master, cue-moduser, PFL, målere, testtoner −30 dBFS) | IMPLEMENTED | Programvaretestet (UI) + simulert (ruting) | Ikke lyttet på XDJ-RX |
+| Settings-redesign (10 seksjoner, tetthet) | VERIFIED | e2e + skjermbilder 1366×768 | |
+| Live Readiness Center | VERIFIED | Simulert + e2e | |
 | Valg av lydutgang (setSinkId) | IMPLEMENTED | Programvaretestet | Brukerstyrt; systemoppsett endres ikke |
-| Windows-pakke og installer (NSIS per bruker, x64) | VERIFIED | Pakket app består hele e2e-flyten | Installer ikke signert; installasjonen er ikke kjørt |
+| Windows-pakke og installer 0.2.0 (NSIS per bruker, x64) | VERIFIED | Pakket app består hele e2e-flyten og starter på kopi av ekte database | `dist-0.2.0\EchoLive-Setup-0.2.0.exe`; ikke signert; installasjonen er ikke kjørt. 0.1.0 bevart i `releases\0.1.0\` |
 | Startskript (START/VERIFY/BUILD) | VERIFIED | Parset i PS 5.1, start røyktestet | |
-| Groovehouse Vault (kun lesing) | NOT STARTED | | |
-| Miljø-/arkitekturdokumenter | NOT STARTED | | Kommer i neste milepæl |
+| Groovehouse Vault (kun lesing) | Inspisert, forslag skrevet | | Se GROOVEHOUSE_VAULT.md |
+| Miljø-/arkitekturdokumenter | IMPLEMENTED | | ENVIRONMENT_REPORT, ARCHITECTURE, DEVELOPMENT_BACKLOG |
 
 ## Pioneer XDJ-RX
 
-| Punkt | Status |
-|---|---|
-| USB-gjenkjenning (VID_08E4 PID_01A4, generisk Microsoft-driver) | Observert i Windows (PnP) – ikke testet i bruk |
-| MIDI-inngang (lesing) | IMPLEMENTED som monitor; **ikke fysisk verifisert** |
-| MIDI-utgang | Ikke implementert med vilje (ingen udokumenterte meldinger) |
-| Lyd via XDJ-RX | Kun linjeinngang «Linje (PIONEER XDJ-RX)» synlig; Pioneer ASIO-driver ikke installert. **Ikke verifisert** |
-| Beat sync, ASIO, latenstid | Ikke påstått, ikke verifisert |
-| XDJ-RX2/RX3 | Ikke antatt kompatibel |
+Detaljer: `HARDWARE_STATUS.md`, `MIDI_MAPPING.md` og `AUDIO_ROUTING.md`.
+
+| Punkt | Simulert | Programvaretestet | Fysisk verifisert |
+|---|---|---|---|
+| USB-gjenkjenning og driver 1.300.0.0 | – | Ja | – |
+| Web MIDI-tilgang og XDJ-RX-port | Ja | Ja (dev og pakket) | – |
+| Mottak av MIDI fra kontroller | Ja | – | **Nei** |
+| Kartlegginger (Learn/Verify) | Ja | – | **Nei – ingen** |
+| Lyd via «Linje (PIONEER XDJ-RX)» (2 kanaler avspilling) | Ruting ja | Endepunkt funnet | **Nei** |
+| ASIO | – | Driver registrert, ikke brukt | – |
+| MIDI-utgang/LED | Ikke implementert med vilje | | |
+| XDJ-RX2/RX3 | Ikke antatt kompatibel | | |
 
 ## Kjente begrensninger
 - Toneartestimering har lav konfidens på mange spor.
 - Tempo endrer tonehøyde (ingen key lock); fase justeres på øret.
 - Vokal, fraser og drops analyseres ikke ennå.
-- Hoved-JS-bunten er cirka 750 kB.
+- Hoved-JS-bunten er cirka 790 kB.
+- Se `KNOWN_ISSUES.md` for fullstendig liste.

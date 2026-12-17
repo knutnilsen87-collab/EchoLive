@@ -117,6 +117,7 @@ export function ControllerSection() {
             </Action>
           </div>
           <Row k="State" v={<span data-testid="midi-state">{midi.state.toUpperCase()}</span>} />
+          <Row k="Backend" v="Web MIDI (Chromium), listen-only" />
           <Row k="Listening to" v={midi.listenAll ? 'all inputs' : 'XDJ-RX inputs only'} />
           <Row k="Messages" v={`${midi.messageCount} received · ${midi.realtimeDropped} clock/real-time ignored`} />
           <label className="flex items-center gap-2 text-[11px] text-slate-300">
