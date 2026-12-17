@@ -32,8 +32,10 @@ function makeMusic() {
 }
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page; errors: string[] }> {
+  // ECHOLIVE_E2E_EXE=dist/win-unpacked/EchoLive.exe runs the same workflow against the packaged app.
+  const exe = process.env.ECHOLIVE_E2E_EXE;
   const app = await electron.launch({
-    args: [join(ROOT, 'out', 'main', 'index.js')],
+    ...(exe ? { executablePath: exe, args: [] } : { args: [join(ROOT, 'out', 'main', 'index.js')] }),
     cwd: ROOT,
     env: { ...process.env, ECHOLIVE_DATA_DIR: dataDir, ECHOLIVE_USER_DATA: userData, ELECTRON_RENDERER_URL: '' }
   });

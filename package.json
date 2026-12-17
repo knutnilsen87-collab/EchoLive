@@ -23,7 +23,8 @@
     "fixtures": "node scripts/make-test-audio.mjs",
     "verify": "npm run typecheck && npm run lint && npm run test && npm run test:e2e",
     "package": "npm run build && electron-builder --win dir",
-    "dist": "npm run build && electron-builder --win nsis"
+    "dist": "npm run build && electron-builder --win nsis",
+    "icon": "node scripts/make-icon.mjs"
   },
   "dependencies": {
     "@fontsource/changa": "^5.3.1",
@@ -54,5 +55,43 @@
     "vite": "^8.4.4",
     "vitest": "^5.1.2",
     "zustand": "^5.1.0"
+  },
+  "build": {
+    "appId": "no.echogroove.echolive",
+    "productName": "EchoLive",
+    "copyright": "Echo Groove",
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "files": [
+      "out/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "resources/icon.ico",
+      "signExecutable": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowElevation": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "EchoLive",
+      "deleteAppDataOnUninstall": false,
+      "artifactName": "EchoLive-Setup-${version}.exe"
+    },
+    "npmRebuild": false
   }
 }
