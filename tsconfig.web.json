@@ -33,6 +33,8 @@
     "src/core/autoset/**/*",
     "src/core/transitions/**/*",
     "src/core/smart/**/*",
+    "src/core/midi/**/*",
+    "src/core/hardware/**/*",
     "src/preload/api.d.ts"
   ]
 }

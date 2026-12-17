@@ -306,6 +306,10 @@ export interface AppSettings {
   cueSinkId: string;
   reasonFolder: string;
   watchEnabled: boolean;
+  /** UI density. Applied as a zoom factor on the whole window. */
+  density: 'compact' | 'standard' | 'comfortable' | 'performance';
+  /** Headphone cue routing: off, a second output device, or channels 3/4 of the master device. */
+  cueMode: 'off' | 'separate-device' | 'channel-pair';
 }
 
 export interface LibraryHealth {
@@ -357,6 +361,32 @@ export interface HardwareSnapshot {
   drivers: Array<{ name: string; version: string; date: string; manufacturer: string }>;
   xdjRxDetected: boolean;
   error: string | null;
+}
+
+export interface AudioEndpointInfo {
+  flow: 'playback' | 'recording';
+  name: string;
+  interfaceName: string;
+  state: 'active' | 'disabled' | 'not-present' | 'unplugged' | 'unknown';
+  /** Windows shared-mode format; null when Windows has not stored one. */
+  channels: number | null;
+  sampleRate: number | null;
+  bitDepth: number | null;
+}
+
+export interface AudioDeviceReport {
+  scannedAt: string;
+  endpoints: AudioEndpointInfo[];
+  asioDrivers: Array<{ name: string; description: string; bits: number }>;
+  drivers: Array<{ name: string; version: string; provider: string }>;
+  pioneer: { playback: boolean; recording: boolean; asio: boolean; driver: string | null };
+  error: string | null;
+}
+
+export interface DiskSpace {
+  path: string;
+  freeBytes: number;
+  totalBytes: number;
 }
 
 export interface CuePoint {

@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell, screen, type IpcMainInvokeEvent } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, protocol, shell, screen, type IpcMainInvokeEvent } from 'electron';
 import { join, resolve as resolvePath, isAbsolute } from 'node:path';
 import { createReadStream, existsSync, promises as fs, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
@@ -21,6 +21,9 @@ import type { AppSettings, ScanProgress, SetParams, Track } from '@shared/types'
 import { dataPaths, readBootstrap, resolveDataDir, writeBootstrap, type DataPaths } from './bootstrap';
 import { AnalysisQueue } from './analysis-queue';
 import { scanHardware } from './hardware';
+import { scanAudioDevices } from './audio-devices';
+import { installPermissionHandlers, permissionLog, recordPermission } from './permissions';
+import { sanitizeProfile } from '@core/midi/mapping';
 
 const REASON_FOLDER = 'F:\\EchoGroove\\EchoAI\\REASONDONE';
 
@@ -55,7 +58,9 @@ const DEFAULT_SETTINGS: Omit<AppSettings, 'dataDir' | 'dataDirIsDefault' | 'ffmp
   masterSinkId: '',
   cueSinkId: '',
   reasonFolder: REASON_FOLDER,
-  watchEnabled: true
+  watchEnabled: true,
+  density: 'standard',
+  cueMode: 'off'
 };
 
 function detectFfmpeg(custom: string | null): string | null {
@@ -315,9 +320,11 @@ const handlers: EchoLiveApi = {
   },
   async setSettings(patch) {
     const current = repo.getPref<Partial<AppSettings>>('settings', {});
-    const allowed: Array<keyof AppSettings> = ['analysisConcurrency', 'pauseAnalysisDuringPerform', 'theme', 'lastView', 'masterSinkId', 'cueSinkId', 'reasonFolder', 'watchEnabled', 'ffmpegPath'];
+    const allowed: Array<keyof AppSettings> = ['analysisConcurrency', 'pauseAnalysisDuringPerform', 'theme', 'lastView', 'masterSinkId', 'cueSinkId', 'reasonFolder', 'watchEnabled', 'ffmpegPath', 'density', 'cueMode'];
     const next = { ...current };
     for (const k of allowed) if (k in patch) (next as Record<string, unknown>)[k] = (patch as Record<string, unknown>)[k];
+    if (next.density && !['compact', 'standard', 'comfortable', 'performance'].includes(next.density)) next.density = 'standard';
+    if (next.cueMode && !['off', 'separate-device', 'channel-pair'].includes(next.cueMode)) next.cueMode = 'off';
     repo.setPref('settings', next);
     if ('analysisConcurrency' in patch) analysis.setConcurrency(Number(patch.analysisConcurrency) || 2);
     if ('ffmpegPath' in patch) ffmpegPath = detectFfmpeg(next.ffmpegPath ?? null);
@@ -679,6 +686,50 @@ const handlers: EchoLiveApi = {
 
   async scanHardware() {
     return scanHardware();
+  },
+  async scanAudio() {
+    return scanAudioDevices();
+  },
+  async diskSpace() {
+    try {
+      const st = await fs.statfs(paths.root);
+      return { path: paths.root, freeBytes: st.bavail * st.bsize, totalBytes: st.blocks * st.bsize };
+    } catch {
+      return null;
+    }
+  },
+  async permissionLog() {
+    return permissionLog();
+  },
+  async reportMidiDiagnostic(entry) {
+    const e = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
+    const detail: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(e).slice(0, 30)) if (['string', 'number', 'boolean'].includes(typeof v) || v === null) detail[k] = typeof v === 'string' ? v.slice(0, 500) : v;
+    recordPermission({ source: 'renderer', phase: typeof e.phase === 'string' ? e.phase.slice(0, 40) : 'midi', detail });
+  },
+  async getHardwareProfile(id) {
+    const raw = repo.getPref<unknown>(`hardware-profile:${str(id, 'id', 64)}`, null);
+    if (!raw) return null;
+    try {
+      return sanitizeProfile(raw);
+    } catch {
+      return null;
+    }
+  },
+  async saveHardwareProfile(profile) {
+    const clean = sanitizeProfile(profile);
+    repo.setPref(`hardware-profile:${clean.id}`, clean);
+    return clean;
+  },
+  async copyText(text) {
+    clipboard.writeText(str(text, 'text', 2_000_000));
+  },
+  async saveTextFile(text, suggestedName) {
+    const name = str(suggestedName, 'name', 120).replace(/[^\p{L}\p{N} ._-]+/gu, '_');
+    const r = await dialog.showSaveDialog(win!, { title: 'Save diagnostic report', defaultPath: join(paths.logs, name) });
+    if (r.canceled || !r.filePath) return null;
+    await fs.writeFile(r.filePath, str(text, 'text', 20_000_000), 'utf8');
+    return r.filePath;
   }
 };
 
@@ -791,11 +842,12 @@ function createWindow(): void {
     if (/^https:\/\//.test(url)) void shell.openExternal(url);
     return { action: 'deny' };
   });
-  win.webContents.session.setPermissionRequestHandler((_wc, permission, cb) => cb(['midi', 'media', 'speaker-selection', 'fullscreen'].includes(permission)));
-  win.webContents.session.setPermissionCheckHandler((_wc, permission) => ['midi', 'media', 'speaker-selection', 'fullscreen'].includes(permission));
+  const rendererIndex = join(import.meta.dirname, '../renderer/index.html');
+  const devUrl = !app.isPackaged && process.env.ELECTRON_RENDERER_URL ? process.env.ELECTRON_RENDERER_URL : null;
+  installPermissionHandlers(win, { rendererIndexPath: rendererIndex, devUrl, logsDir: paths.logs });
 
-  if (process.env.ELECTRON_RENDERER_URL) void win.loadURL(process.env.ELECTRON_RENDERER_URL);
-  else void win.loadFile(join(import.meta.dirname, '../renderer/index.html'));
+  if (devUrl) void win.loadURL(devUrl);
+  else void win.loadFile(rendererIndex);
 }
 
 // ------------------------------------------------------------------ startup

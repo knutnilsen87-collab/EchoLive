@@ -6,6 +6,8 @@ import type {
   DuplicateGroup,
   ExportReport,
   GenerateResult,
+  AudioDeviceReport,
+  DiskSpace,
   HardwareSnapshot,
   ImportReport,
   LibraryHealth,
@@ -140,6 +142,31 @@ export interface EchoLiveApi {
 
   // hardware
   scanHardware(): Promise<HardwareSnapshot>;
+  scanAudio(): Promise<AudioDeviceReport>;
+  diskSpace(): Promise<DiskSpace | null>;
+  /** Local permission diagnostics (main-process handler decisions and renderer MIDI attempts). */
+  permissionLog(): Promise<PermissionLogLine[]>;
+  reportMidiDiagnostic(entry: Record<string, unknown>): Promise<void>;
+  /** Hardware profile JSON (validated in the main process). null = none saved yet. */
+  getHardwareProfile(id: string): Promise<unknown>;
+  saveHardwareProfile(profile: unknown): Promise<unknown>;
+  copyText(text: string): Promise<void>;
+  saveTextFile(text: string, suggestedName: string): Promise<string | null>;
+}
+
+export interface PermissionLogLine {
+  t: string;
+  source: 'main' | 'renderer';
+  phase: string;
+  permission?: string;
+  origin?: string;
+  embeddingOrigin?: string;
+  isMainFrame?: boolean;
+  webContentsId?: number | null;
+  sessionIsDefault?: boolean;
+  decision?: 'allow' | 'deny';
+  reason?: string;
+  detail?: Record<string, unknown>;
 }
 
 export const API_METHODS: Array<keyof EchoLiveApi> = [
@@ -153,7 +180,7 @@ export const API_METHODS: Array<keyof EchoLiveApi> = [
   'startSession', 'endSession', 'logSessionEvent', 'listSessions', 'sessionEvents',
   'importRekordboxXml', 'exportSet', 'importSetJson', 'exportHistory',
   'createBackup', 'listBackups', 'restoreBackup',
-  'scanHardware'
+  'scanHardware', 'scanAudio', 'diskSpace', 'permissionLog', 'reportMidiDiagnostic', 'getHardwareProfile', 'saveHardwareProfile', 'copyText', 'saveTextFile'
 ];
 
 export type MainEvent = 'scan-progress' | 'analysis-progress' | 'library-changed' | 'window-state';
