@@ -36,7 +36,7 @@ export interface DeckSnapshot {
 
 export interface AutomationInfo {
   id: number;
-  kind: 'transition' | 'bass_swap' | 'showtime';
+  kind: 'transition' | 'fade_out';
   label: string;
   startCtx: number;
   endCtx: number;
@@ -375,6 +375,13 @@ export class AudioEngine {
     }
   }
 
+  eject(deck: DeckId): void {
+    const d = this.decks?.[deck];
+    if (!d || d.playing) return;
+    d.unload();
+    this.emit();
+  }
+
   deckAudible(deck: DeckId): boolean {
     const d = this.decks?.[deck];
     if (!d || !d.playing) return false;
@@ -661,6 +668,41 @@ export class AudioEngine {
     return id;
   }
 
+  /** CLEAN EXIT without a next track: low-pass sweep + fader fade over `seconds`, then pause. */
+  fadeOut(deck: DeckId, seconds = 8, label = 'Clean exit'): number {
+    if (!this.ctx) throw new Error('Enable audio first.');
+    if (this.automation) throw new Error('Another automation is running. Use TAKE OVER first.');
+    const ctx = this.ctx;
+    const d = this.decks[deck];
+    const t0 = ctx.currentTime + 0.02;
+    const t1 = t0 + seconds;
+    const id = ++this.automationSeq;
+    d.fader.gain.cancelScheduledValues(ctx.currentTime);
+    d.fader.gain.setValueAtTime(d.gainValue, t0);
+    d.fader.gain.linearRampToValueAtTime(0, t1);
+    d.filterNode.type = 'lowpass';
+    d.filterNode.frequency.cancelScheduledValues(ctx.currentTime);
+    d.filterNode.frequency.setValueAtTime(Math.min(20000, d.filterNode.frequency.value), t0);
+    d.filterNode.frequency.exponentialRampToValueAtTime(180, t1);
+    this.automation = { id, kind: 'fade_out', label, startCtx: t0, endCtx: t1, from: deck, to: deck, template: 'equal_power' };
+    this.automationTimers.push(
+      window.setTimeout(() => {
+        if (this.automation?.id !== id) return;
+        d.pause();
+        d.fader.gain.cancelScheduledValues(ctx.currentTime);
+        d.fader.gain.setValueAtTime(d.gainValue, ctx.currentTime);
+        d.filterValue = 0;
+        d.filterNode.frequency.cancelScheduledValues(ctx.currentTime);
+        d.filterNode.frequency.setValueAtTime(22000, ctx.currentTime);
+        this.automation = null;
+        this.clearTimers();
+        this.emit();
+      }, seconds * 1000 + 120)
+    );
+    this.emit();
+    return id;
+  }
+
   /** Quick bass swap between two playing decks over ~1 beat. */
   bassSwap(from: DeckId, to: DeckId, seconds = 0.5): void {
     if (!this.ctx) return;
@@ -704,7 +746,7 @@ export class AudioEngine {
       const a = this.automation;
       const p = this.automationProgress();
       // If the transition had not started yet, the incoming deck was scheduled: stop it silently.
-      if (p <= 0 && now < a.startCtx) {
+      if (a.kind === 'transition' && p <= 0 && now < a.startCtx) {
         this.decks[a.to].pause();
       }
       const x1 = a.to === 'B' ? 1 : 0;
@@ -713,8 +755,12 @@ export class AudioEngine {
       for (const d of [this.decks.A, this.decks.B]) {
         d.xfade.gain.cancelAndHoldAtTime(now);
         d.low.gain.cancelAndHoldAtTime(now);
+        d.fader.gain.cancelAndHoldAtTime(now);
+        d.filterNode.frequency.cancelAndHoldAtTime(now);
       }
-      this.crossfader = x;
+      // The channel fader of a fading deck stays where it is; record it so manual moves start there.
+      for (const d of [this.decks.A, this.decks.B]) d.gainValue = Math.max(0, Math.min(1, d.fader.gain.value));
+      this.crossfader = a.kind === 'fade_out' ? x0 : x;
       // Sync manual EQ state to held values (rounded), so later moves are smooth.
       for (const d of [this.decks.A, this.decks.B]) d.eqDb.low = Math.max(EQ_KILL_DB, Math.min(6, d.low.gain.value));
     }
@@ -756,7 +802,7 @@ export class AudioEngine {
     }
     const p = this.automationProgress();
     let xf = this.crossfader;
-    if (this.automation && this.ctx && this.ctx.currentTime >= this.automation.startCtx) {
+    if (this.automation && this.automation.kind === 'transition' && this.ctx && this.ctx.currentTime >= this.automation.startCtx) {
       const x1 = this.automation.to === 'B' ? 1 : 0;
       xf = this.crossfader + (x1 - this.crossfader) * p;
     }

@@ -347,7 +347,10 @@ const handlers: EchoLiveApi = {
   async windowControl(action) {
     if (!win) return { maximized: false, fullscreen: false };
     if (action === 'minimize') win.minimize();
-    if (action === 'maximize') (win.isMaximized() ? win.unmaximize() : win.maximize());
+    if (action === 'maximize') {
+      if (win.isMaximized()) win.unmaximize();
+      else win.maximize();
+    }
     if (action === 'close') win.close();
     if (action === 'fullscreen') win.setFullScreen(!win.isFullScreen());
     return { maximized: win.isMaximized(), fullscreen: win.isFullScreen() };
@@ -749,7 +752,7 @@ function createWindow(): void {
     backgroundColor: '#050505',
     title: 'EchoLive',
     titleBarStyle: 'hidden',
-    titleBarOverlay: { color: '#070A0F', symbolColor: '#CBD5E1', height: 40 },
+    titleBarOverlay: { color: '#070A0F', symbolColor: '#CBD5E1', height: 47 },
     icon: join(app.getAppPath(), 'assets', 'icon.png'),
     webPreferences: {
       preload: join(import.meta.dirname, '../preload/index.cjs'),

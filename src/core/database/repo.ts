@@ -318,9 +318,18 @@ export class Repo {
       const manual = this.manualFields(trackId);
       const sets: string[] = ['duration_sec = ?', "analysis_state = 'pending'"];
       const vals: unknown[] = [input.durationSec];
-      if (!manual.includes('title')) sets.push('title = ?'), vals.push(input.title);
-      if (!manual.includes('artist')) sets.push('artist = ?'), vals.push(input.artist);
-      if (!manual.includes('genre')) sets.push('genre = ?'), vals.push(input.genre);
+      if (!manual.includes('title')) {
+        sets.push('title = ?');
+        vals.push(input.title);
+      }
+      if (!manual.includes('artist')) {
+        sets.push('artist = ?');
+        vals.push(input.artist);
+      }
+      if (!manual.includes('genre')) {
+        sets.push('genre = ?');
+        vals.push(input.genre);
+      }
       this.db.prepare(`UPDATE tracks SET ${sets.join(', ')} WHERE id = ?`).run(...(vals as never[]), trackId);
       this.db.prepare('DELETE FROM waveforms WHERE track_id = ?').run(trackId);
     });
@@ -371,10 +380,19 @@ export class Repo {
         cols.push(`${col} = ?`);
         vals.push(v);
       };
-      if (patch.title !== undefined) set('title', patch.title), manual.add('title');
-      if (patch.artist !== undefined) set('artist', patch.artist), manual.add('artist');
+      if (patch.title !== undefined) {
+        set('title', patch.title);
+        manual.add('title');
+      }
+      if (patch.artist !== undefined) {
+        set('artist', patch.artist);
+        manual.add('artist');
+      }
       if (patch.album !== undefined) set('album', patch.album);
-      if (patch.genre !== undefined) set('genre', patch.genre), manual.add('genre');
+      if (patch.genre !== undefined) {
+        set('genre', patch.genre);
+        manual.add('genre');
+      }
       if (patch.comment !== undefined) set('comment', patch.comment);
       if (patch.bpm !== undefined) {
         set('bpm', patch.bpm);

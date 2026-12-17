@@ -130,7 +130,7 @@ describe('rekordbox / M3U8 / JSON exchange', () => {
     const imported = repo.listSets().find((s) => s.id === r.setId)!;
     const iv = repo.getSetVersion(imported.currentVersionId!)!;
     expect(iv.items.map((i) => i.trackId)).toEqual(v.items.map((i) => i.trackId));
-    expect(iv.items[0].transition.bars).toBe(8);
+    expect(iv.items[0].transition!.bars).toBe(8);
   });
 });
 

@@ -1,7 +1,7 @@
 // Measured audio analysis on a mono signal. Pure functions, no I/O, deterministic.
 // Every estimate returns the method name so the UI can show how a value was obtained.
 
-export const ANALYSIS_VERSION = 'echolive-dsp-1.0';
+export const ANALYSIS_VERSION = 'echolive-dsp-1.1';
 
 export interface WaveformResult {
   pointsPerSecond: number;
@@ -180,11 +180,41 @@ export function estimateTempo(x: Float32Array, fs: number): TempoResult | null {
   let bpm = best;
   while (bpm < 88) bpm *= 2;
   while (bpm > 175) bpm /= 2;
+  // Refinement: the short-lag comb above is coarse (integer-lag interpolation biases it slightly).
+  // A phase-aligned beat comb across the whole segment (hundreds of beats) resolves 0.01 BPM.
+  bpm = refineTempo(seg, frameRate, bpm);
   const sorted = [...scores].sort((a, b) => a - b);
   const median = sorted[Math.floor(sorted.length / 2)];
   const confidence = Math.max(0, Math.min(1, (bestScore - median) / (Math.abs(bestScore) + 1e-9)));
   const firstBeatSec = beatPhase(env, frameRate, bpm);
   return { bpm: Math.round(bpm * 100) / 100, confidence: Math.round(confidence * 100) / 100, firstBeatSec, method: 'onset-autocorrelation-comb' };
+}
+
+/** Fine tempo search (±0.6 BPM, 0.01 steps) maximising mean onset strength on a phase-aligned beat grid. */
+export function refineTempo(env: Float32Array, frameRate: number, bpm0: number): number {
+  let best = bpm0;
+  let bestScore = -Infinity;
+  for (let i = -60; i <= 60; i++) {
+    const bpm = bpm0 + i * 0.01;
+    const period = (frameRate * 60) / bpm;
+    const steps = Math.max(16, Math.round(period));
+    let sc = -Infinity;
+    for (let st = 0; st < steps; st++) {
+      const off = (st / steps) * period;
+      let sum = 0;
+      let n = 0;
+      for (let p = off; p < env.length - 1; p += period) {
+        sum += interp(env, p);
+        n++;
+      }
+      if (n && sum / n > sc) sc = sum / n;
+    }
+    if (sc > bestScore) {
+      bestScore = sc;
+      best = bpm;
+    }
+  }
+  return best;
 }
 
 /** Phase of the beat grid: offset that maximises onset energy on beat positions over the full track. */
