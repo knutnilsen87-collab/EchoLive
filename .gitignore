@@ -27,3 +27,13 @@ target/
 *.log
 Thumbs.db
 .DS_Store
+out/
+release/
+.vite/
+test-results/
+playwright-report/
+tests/e2e/screenshots/*.png
+!docs/screenshots/*.png
+coverage/
+*.sqlite-wal
+*.sqlite-shm
