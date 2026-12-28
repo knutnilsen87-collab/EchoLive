@@ -75,3 +75,10 @@ Seksjoner:
 - Advanced Diagnostics
 
 Tetthet (Compact 0.9 / Standard 1 / Comfortable 1.1 / Performance 1.2) settes som CSS-zoom på rotelementet og lagres i innstillingene.
+
+## Oppstart
+
+- `START-ECHOLIVE` starter `electron.exe` direkte. Den bygger bare når noe i `src/` er nyere enn `out/renderer/index.html`, som er den siste filen en bygging skriver.
+- Lever alltid ferdig bygd `out/` sammen med endringer i `src/`, og skriv `out/renderer/index.html` til slutt. Da slipper neste start å bygge.
+- Analyse, filsjekk og mappeovervåking venter til første skjermbilde er klart (`uiReady`). Sjangerlytting venter 20 sekunder til, fordi modellen er på 92 MB.
+- Hver oppstart måles i `Logs/startup.jsonl` i datamappen, i millisekunder fra prosessen startet.

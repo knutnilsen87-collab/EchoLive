@@ -61,7 +61,7 @@ export function AudioRoutingSection() {
               <span className="label flex items-center gap-1">
                 <Speaker className="h-3 w-3" /> MASTER OUTPUT
               </span>
-              <select className="field !text-[12px]" value={masterId} onChange={(e) => void chooseMaster(e.target.value)} data-testid="output-select">
+              <select className="field !text-[15px]" value={masterId} onChange={(e) => void chooseMaster(e.target.value)} data-testid="output-select">
                 <option value="">System default</option>
                 {outputs
                   .filter((d) => d.deviceId !== 'default')
@@ -76,7 +76,7 @@ export function AudioRoutingSection() {
               <span className="label flex items-center gap-1">
                 <Headphones className="h-3 w-3" /> HEADPHONE CUE
               </span>
-              <select className="field !text-[12px]" value={cueMode} onChange={(e) => void chooseCue(e.target.value as CueMode, cueId)} data-testid="cue-mode">
+              <select className="field !text-[15px]" value={cueMode} onChange={(e) => void chooseCue(e.target.value as CueMode, cueId)} data-testid="cue-mode">
                 <option value="off">Off — cue on the hardware mixer</option>
                 <option value="separate-device">Separate output device</option>
                 <option value="channel-pair" disabled={!maxCh || maxCh < 4}>
@@ -87,7 +87,7 @@ export function AudioRoutingSection() {
             {cueMode === 'separate-device' && (
               <label className="flex flex-col gap-1 sm:col-span-2">
                 <span className="label">HEADPHONE DEVICE</span>
-                <select className="field !text-[12px]" value={cueId} onChange={(e) => void chooseCue('separate-device', e.target.value)} data-testid="cue-device">
+                <select className="field !text-[15px]" value={cueId} onChange={(e) => void chooseCue('separate-device', e.target.value)} data-testid="cue-device">
                   <option value="">Choose…</option>
                   {outputs
                     .filter((d) => d.deviceId !== 'default' && d.deviceId !== masterId)
@@ -100,7 +100,7 @@ export function AudioRoutingSection() {
               </label>
             )}
           </div>
-          {snap.cue.error && <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-2 text-[11px] text-amber-200">{snap.cue.error}</div>}
+          {snap.cue.error && <div className="rounded-xl border border-amber-400/30 bg-amber-400/10 p-2 text-[14px] text-amber-200">{snap.cue.error}</div>}
           <div className="flex flex-wrap items-center gap-2">
             <span className="label">PFL</span>
             {(['A', 'B'] as const).map((d) => (
@@ -122,7 +122,7 @@ export function AudioRoutingSection() {
             <>
               <HMeter level={snap.masterLevel} label="MASTER" />
               <HMeter level={snap.cue.meter} label="HEADPHONES" />
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[14px] text-slate-400">
                 Test tones start only when you press a button, fade in to {TEST_TONE_DBFS} dBFS and stop by themselves after 8 s. Turn the hardware volume down before the first test.
               </p>
               <div className="flex flex-wrap gap-2">
@@ -137,7 +137,7 @@ export function AudioRoutingSection() {
                 </Action>
               </div>
               {snap.testTone === 'master' && (
-                <div className="flex flex-wrap gap-2 text-[11px]">
+                <div className="flex flex-wrap gap-2 text-[14px]">
                   <span className="self-center text-slate-300">440 Hz on the master. Do you hear it on {label(masterId)}?</span>
                   <Btn size="sm" cat="SAFETY" onClick={() => (useHw.setState({ masterTested: true }), engine.stopTestTone())} testId="confirm-master">
                     YES, ON THE MASTER
@@ -146,7 +146,7 @@ export function AudioRoutingSection() {
                 </div>
               )}
               {snap.testTone === 'cue' && (
-                <div className="flex flex-wrap gap-2 text-[11px]">
+                <div className="flex flex-wrap gap-2 text-[14px]">
                   <span className="self-center text-slate-300">660 Hz in the headphones. Is it only in the headphones?</span>
                   <Btn size="sm" cat="SAFETY" onClick={() => (useHw.setState({ headphonesTested: true }), engine.stopTestTone())} testId="confirm-headphones">
                     ONLY IN HEADPHONES
@@ -156,7 +156,7 @@ export function AudioRoutingSection() {
                   </Btn>
                 </div>
               )}
-              <div className="flex gap-3 font-mono text-[10px]">
+              <div className="flex gap-3 font-mono text-[13px]">
                 <span className={hw.masterTested ? 'text-emerald-300' : 'text-slate-500'}>MASTER {hw.masterTested ? 'TESTED' : 'NOT TESTED'}</span>
                 <span className={hw.headphonesTested ? 'text-emerald-300' : 'text-slate-500'}>HEADPHONES {hw.headphonesTested ? 'ISOLATED' : 'NOT TESTED'}</span>
               </div>
@@ -190,7 +190,7 @@ export function AudioRoutingSection() {
               <Row k="XDJ-RX recording" v={hw.audio.pioneer.recording ? 'available' : 'no active recording endpoint'} />
               <Row k="XDJ-RX ASIO" v={hw.audio.pioneer.asio ? 'driver installed (not used by EchoLive)' : 'not installed'} />
               <div className="label pt-1">ACTIVE PLAYBACK ENDPOINTS</div>
-              <div className="space-y-0.5 font-mono text-[10px]">
+              <div className="space-y-0.5 font-mono text-[13px]">
                 {hw.audio.endpoints
                   .filter((e) => e.flow === 'playback' && e.state === 'active')
                   .map((e, i) => (
@@ -202,7 +202,7 @@ export function AudioRoutingSection() {
                     </div>
                   ))}
               </div>
-              <p className="text-[10px] text-slate-500">Read from Windows. Formats are Windows shared-mode settings. Exclusive use by another app cannot be detected without opening the device.</p>
+              <p className="text-[13px] text-slate-500">Read from Windows. Formats are Windows shared-mode settings. Exclusive use by another app cannot be detected without opening the device.</p>
             </>
           ) : (
             <p className="text-slate-500">Scanning…</p>
@@ -214,13 +214,13 @@ export function AudioRoutingSection() {
 }
 
 function RoutingDiagram({ master, cue, cueMode, cueActive }: { master: string; cue: string; cueMode: CueMode; cueActive: boolean }) {
-  const box = 'rounded-xl border px-3 py-2 text-[11px]';
+  const box = 'rounded-xl border px-3 py-2 text-[14px]';
   return (
     <div className="grid grid-cols-[auto_auto_1fr] items-center gap-x-2 gap-y-2" data-testid="routing-diagram">
-      <div className={`${box} border-white/15 bg-white/[0.03] font-display tracking-widest text-white`}>DECK A + B</div>
-      <span className="text-cyan-300">→ MASTER →</span>
-      <div className={`${box} truncate border-cyan-300/40 bg-cyan-400/[0.06] text-cyan-100`}>{master}</div>
-      <div className={`${box} border-white/15 bg-white/[0.03] font-display tracking-widest text-white`}>PFL (CUE)</div>
+      <div className={`${box} border-white/15 bg-white/[0.03] font-display tracking-[0.06em] text-white`}>DECK A + B</div>
+      <span className="text-[#C9A66B]">→ MASTER →</span>
+      <div className={`${box} truncate border-[#C9A66B]/40 bg-[#C9A66B]/[0.06] text-[#F3DDA6]`}>{master}</div>
+      <div className={`${box} border-white/15 bg-white/[0.03] font-display tracking-[0.06em] text-white`}>PFL (CUE)</div>
       <span className={cueActive ? 'text-fuchsia-300' : 'text-slate-600'}>→ PHONES →</span>
       <div className={`${box} truncate ${cueMode !== 'off' && cueActive ? 'border-fuchsia-300/40 bg-fuchsia-400/[0.06] text-fuchsia-100' : 'border-white/10 text-slate-500'}`}>{cue}</div>
     </div>

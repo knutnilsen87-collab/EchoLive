@@ -1,6 +1,9 @@
 import { spawn } from 'node:child_process';
 import { decodePcmMono } from './pcm';
 import { ANALYSIS_VERSION, energyIndicator, estimateKey, estimateTempo, levels, waveform } from './dsp';
+import type { GenreGuess } from './genre';
+import { MODEL_RATE } from './genre';
+import { guessGenre } from './genre-model';
 import { PCM_DECODABLE, extOf } from '../library/naming';
 
 export interface AnalysisOutput {
@@ -39,19 +42,27 @@ export function decodeWithFfmpeg(ffmpeg: string, path: string, rate = 11025): Pr
   });
 }
 
-export async function decodeForAnalysis(path: string, ffmpeg: string | null): Promise<{ samples: Float32Array; sampleRate: number; durationSec: number; decoder: string }> {
+export async function decodeForAnalysis(path: string, ffmpeg: string | null, rate = 11025): Promise<{ samples: Float32Array; sampleRate: number; durationSec: number; decoder: string }> {
   const ext = extOf(path);
   if (PCM_DECODABLE.has(ext)) {
     try {
-      const r = await decodePcmMono(path);
+      const r = await decodePcmMono(path, rate);
       return { ...r, decoder: 'echolive-pcm' };
     } catch (err) {
       if (!ffmpeg) throw err;
     }
   }
   if (!ffmpeg) throw new Error(`Analysis of .${ext} needs FFmpeg (not found). Set its path in Settings.`);
-  const r = await decodeWithFfmpeg(ffmpeg, path);
+  const r = await decodeWithFfmpeg(ffmpeg, path, rate);
   return { ...r, decoder: 'ffmpeg' };
+}
+
+/** Genre needs the high hats, so the file is decoded again at a higher rate than for tempo and key. */
+export async function analyzeGenre(path: string, ffmpeg: string | null, modelDir: string): Promise<GenreGuess | null> {
+  // FFmpeg resamples to exactly the model's rate. The built-in reader only divides by whole numbers, so it keeps full quality.
+  const full = MODEL_RATE * 2;
+  const { samples, sampleRate } = PCM_DECODABLE.has(extOf(path)) ? await decodeForAnalysis(path, ffmpeg, full) : await decodeForAnalysis(path, ffmpeg, MODEL_RATE);
+  return guessGenre(samples, sampleRate, modelDir);
 }
 
 export async function analyzeFile(path: string, ffmpeg: string | null): Promise<AnalysisOutput> {

@@ -46,12 +46,12 @@ export function IntelView() {
   const unknownKey = tracks.filter((t) => !t.key).length;
 
   return (
-    <div className="h-full grid grid-cols-12 gap-2 p-2 min-h-0">
+    <div className="h-full grid grid-cols-12 gap-3 p-3 min-h-0">
       <Panel title="LIVE SESSIONS" className="col-span-12 lg:col-span-4 min-h-0" bodyClass="overflow-auto p-2 space-y-1">
         {sessions.map((s) => (
-          <button key={s.id} onClick={() => setSel(s.id)} className={`w-full text-left rounded-lg px-2 py-1.5 border text-[11px] ${sel === s.id ? 'border-pink-400/40 bg-pink-500/10' : 'border-white/5 bg-white/[0.03]'}`}>
+          <button key={s.id} onClick={() => setSel(s.id)} className={`w-full text-left rounded-lg px-2 py-1.5 border text-[14px] ${sel === s.id ? 'border-pink-400/40 bg-pink-500/10' : 'border-white/5 bg-white/[0.03]'}`}>
             <div className="text-white">{new Date(s.startedAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}</div>
-            <div className="text-[9px] font-mono text-slate-400">
+            <div className="text-[12px] font-mono text-slate-400">
               {s.events} events · {s.setVersionId ? 'prepared set' : 'manual'} · {s.endedAt ? 'ended' : 'open'}
             </div>
           </button>
@@ -77,12 +77,12 @@ export function IntelView() {
                 </div>
               ))}
             </div>
-            <p className="text-[10px] text-slate-400">Deviations are changes from the prepared set during the show. They are stored in this live session; the prepared set version is unchanged.</p>
+            <p className="text-[13px] text-slate-400">Deviations are changes from the prepared set during the show. They are stored in this live session; the prepared set version is unchanged.</p>
             <div className="space-y-0.5">
               {events.map((e, i) => (
-                <div key={i} className="text-[10px] font-mono">
+                <div key={i} className="text-[13px] font-mono">
                   <span className="text-slate-500">{new Date(e.t).toTimeString().slice(0, 8)} </span>
-                  <span className={e.type === 'deviation' ? 'text-amber-300' : e.type === 'take_over' ? 'text-[#D8B56A]' : 'text-slate-300'}>{String(e.payload.text ?? e.type)}</span>
+                  <span className={e.type === 'deviation' ? 'text-amber-300' : e.type === 'take_over' ? 'text-[#C9A66B]' : 'text-slate-300'}>{String(e.payload.text ?? e.type)}</span>
                 </div>
               ))}
             </div>
@@ -99,7 +99,7 @@ export function IntelView() {
               <div key={b} className="flex-1 bg-[#0EA5E9]/60 rounded-t-sm" style={{ height: `${(n / maxB) * 100}%` }} title={`${b} BPM: ${n}`} />
             ))}
           </div>
-          <div className="flex justify-between text-[8px] font-mono text-slate-500 mt-1">
+          <div className="flex justify-between text-[11px] font-mono text-slate-500 mt-1">
             <span>{bpmHist[0]?.[0] ?? ''}</span>
             <span>{unknownBpm} unknown</span>
             <span>{bpmHist[bpmHist.length - 1]?.[0] ?? ''}</span>
@@ -108,21 +108,21 @@ export function IntelView() {
         <Panel title="KEYS" bodyClass="p-3">
           <div className="flex flex-wrap gap-1">
             {keyHist.map(([k, n]) => (
-              <span key={k} className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#A855F7]/20 border border-[#A855F7]/30">
+              <span key={k} className="text-[13px] font-mono px-1.5 py-0.5 rounded bg-[#A855F7]/20 border border-[#A855F7]/30">
                 {k} · {n}
               </span>
             ))}
-            {!keyHist.length && <span className="text-[10px] text-slate-500">No keys measured yet.</span>}
+            {!keyHist.length && <span className="text-[13px] text-slate-500">No keys measured yet.</span>}
           </div>
-          <div className="text-[9px] font-mono text-slate-500 mt-1">{unknownKey} unknown</div>
+          <div className="text-[12px] font-mono text-slate-500 mt-1">{unknownKey} unknown</div>
         </Panel>
         <Panel title="APPROVED CONNECTIONS" className="flex-1 min-h-0" bodyClass="overflow-auto p-2 space-y-1">
           {conns.map((c, i) => (
-            <div key={i} className="text-[10px] truncate">
-              {byId.get(c.from)?.title ?? '?'} <span className="text-[#D8B56A]">→</span> {byId.get(c.to)?.title ?? '?'}
+            <div key={i} className="text-[13px] truncate">
+              {byId.get(c.from)?.title ?? '?'} <span className="text-[#C9A66B]">→</span> {byId.get(c.to)?.title ?? '?'}
             </div>
           ))}
-          {!conns.length && <p className="text-[10px] text-slate-500">Approve transitions in Prepare. AutoSet prefers approved pairs.</p>}
+          {!conns.length && <p className="text-[13px] text-slate-500">Approve transitions in Prepare. AutoSet prefers approved pairs.</p>}
         </Panel>
       </div>
     </div>

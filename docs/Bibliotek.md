@@ -35,3 +35,12 @@ Bruk én katalog med stabil låt-ID. Skill selve filen, innspillingen, versjonen
 - [ ] Eksporter ny rekordbox XML med konfliktrapport. Test med eget bibliotek og XDJ-RX.
 
 Hold kode i Git og privat innhold utenfor repoet. Foreslått lokal datamappe er F:\EchoLive_Data med Library, Sets, Shows, Exports, Backups og Cache. Behold musikk der den ligger. Sikkerhetskopier katalog, sett og manuelle endringer. Hold en separat kopi av originalmusikken. Cache kan bygges på nytt.
+
+## Sjanger
+
+- BY GENRE i Library grupperer låtene med en overskrift per sjanger. Låter uten sjanger står sist.
+- Sjanger fra filens tagger, rekordbox eller brukeren beholdes alltid. Bare låter uten sjanger analyseres.
+- Gjettingen lagres i EchoLives database (`genre_source = 'estimated'`), aldri i musikkfilene. Stiplet ramme betyr gjettet, og «?» betyr usikker.
+- THAT IS RIGHT, et forslag eller egen tekst i Track DNA gjør sjangeren til brukerens egen. Den endres da ikke av ny analyse.
+- Modellen kjenner 400 Discogs-stiler. Afro House, Amapiano og Melodic House finnes ikke blant dem og må settes for hånd.
+- Grensene i `genre.ts` er satt etter å ha sett på 35 egne låter, men er ikke målt mot fasit. Én låt tar omtrent et halvt minutt. Modell og lisens: `assets/genre/README.md`.

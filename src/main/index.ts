@@ -20,6 +20,7 @@ import { API_METHODS, type AppInfo, type EchoLiveApi, type MainEvent } from '@sh
 import type { AppSettings, ScanProgress, SetParams, Track } from '@shared/types';
 import { dataPaths, readBootstrap, resolveDataDir, writeBootstrap, type DataPaths } from './bootstrap';
 import { AnalysisQueue } from './analysis-queue';
+import { markStartup, writeStartupLog } from './startup-log';
 import { scanHardware } from './hardware';
 import { scanAudioDevices } from './audio-devices';
 import { installPermissionHandlers, permissionLog, recordPermission } from './permissions';
@@ -375,11 +376,13 @@ const handlers: EchoLiveApi = {
   },
   async patchTrack(id, patch) {
     const t = repo.patchTrack(str(id, 'id'), patch ?? {});
+    if (patch?.genre !== undefined) analysis.enqueueMissingGenres();
     libraryChanged();
     return t;
   },
   async bulkPatch(ids, patch) {
     repo.bulkPatch(strArr(ids, 'ids'), patch ?? {});
+    if (patch?.genre !== undefined) analysis.enqueueMissingGenres();
     libraryChanged();
   },
   async markPlayed(id) {
@@ -457,6 +460,9 @@ const handlers: EchoLiveApi = {
   },
   async scanProgress() {
     return scanner.progress;
+  },
+  async uiReady() {
+    startBackgroundWork('ui-ready');
   },
   async analysisProgress() {
     return analysis.progress();
@@ -628,6 +634,7 @@ const handlers: EchoLiveApi = {
     if (r.canceled || !r.filePaths[0]) return null;
     const report = await importRekordboxXml(repo, r.filePaths[0], { artworkDir: paths.artwork, ownProductionRoots: ownRoots() });
     analysis.enqueuePending();
+    analysis.enqueueMissingGenres();
     void runHashing();
     libraryChanged();
     return report;
@@ -815,7 +822,10 @@ function createWindow(): void {
     }
   });
   if (b.window.maximized) win.maximize();
-  win.once('ready-to-show', () => win?.show());
+  win.once('ready-to-show', () => {
+    markStartup('window-shown');
+    win?.show();
+  });
   const saveBounds = () => {
     if (!win || win.isDestroyed() || win.isMinimized() || win.isFullScreen()) return;
     const cur = readBootstrap();
@@ -861,17 +871,40 @@ app.on('second-instance', () => {
   }
 });
 
+/** How long after the first screen genre listening may begin; it reads a 92 MB model and is never urgent. */
+const GENRE_DELAY_MS = 20_000;
+let backgroundStarted = false;
+
+/** Resume interrupted work, verify files and watch folders. Waits for the first screen: it all shares one disk. */
+function startBackgroundWork(reason: 'ui-ready' | 'timeout'): void {
+  if (backgroundStarted || !db.isOpen) return;
+  backgroundStarted = true;
+  markStartup(reason);
+  writeStartupLog(paths.logs, app.getVersion());
+  analysis.start();
+  void checkFiles();
+  void runHashing();
+  startWatchers();
+  setTimeout(() => {
+    if (db.isOpen) analysis.enqueueMissingGenres();
+  }, GENRE_DELAY_MS);
+}
+
 app.whenReady().then(async () => {
+  markStartup('electron-ready');
   const resolved = resolveDataDir();
   dataDirIsDefault = resolved.isDefault;
   paths = dataPaths(resolved.dir);
   db = openDatabase(paths.db);
   repo = new Repo(db);
+  markStartup('database-open');
   ffmpegPath = detectFfmpeg(settings().ffmpegPath);
+  markStartup('ffmpeg-checked');
   scanner = new LibraryScanner(repo);
   analysis = new AnalysisQueue(
     repo,
     join(import.meta.dirname, 'analysis-worker.js'),
+    join(import.meta.dirname, '../../assets/genre').replace('app.asar', 'app.asar.unpacked'),
     () => ffmpegPath,
     settings().analysisConcurrency,
     (p) => send('analysis-progress', p),
@@ -880,14 +913,10 @@ app.whenReady().then(async () => {
   registerMediaProtocol();
   registerIpc();
   createWindow();
-  // Resume interrupted work, verify files and watch folders.
   db.prepare("UPDATE tracks SET analysis_state = 'pending' WHERE analysis_state = 'running'").run();
   analysis.enqueuePending();
-  setTimeout(() => {
-    void checkFiles();
-    void runHashing();
-    startWatchers();
-  }, 1500);
+  // If the first screen never reports in, background work starts anyway.
+  setTimeout(() => startBackgroundWork('timeout'), 120_000);
 });
 
 app.on('window-all-closed', () => {

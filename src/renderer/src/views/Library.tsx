@@ -1,19 +1,29 @@
 import { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Copy, Folder, FolderPlus, Heart, ListPlus, Loader2, Play, Plus, RefreshCw, Search, Sparkles, Star, Trash2, Wand2 } from 'lucide-react';
+import { compareMatch, matchTracks, type TrackMatch } from '@core/smart/match';
+import { parsePhrases } from '@core/smart/query';
+import { genreChoices, groupByGenre, isGuessed, isUnsure, type GenreGroup } from '@core/smart/genre';
 import { BUILTIN_COLLECTIONS, filterByRules } from '@core/smart/rules';
 import type { CuePoint, Playlist, Rule, RuleField, RuleGroup, RuleOp, Track, TrackPatch, VersionRole } from '@shared/types';
 import { api, errText, useStore } from '../store/store';
 import { preview } from '../audio/preview';
 import { usePerform } from '../perform/performStore';
 import { engine } from '../audio/engine';
-import { Btn, fmtBytes, fmtTime, Modal, Panel, SourceBadge, Stars, Unknown, VirtualList } from '../components/ui';
+import { Btn, fmtBytes, fmtTime, KeyBadge, Modal, Panel, SourceBadge, Stars, Unknown, VirtualList } from '../components/ui';
+import { GenreLabel } from '../components/genre';
+import { keyCodesShown, MatchBadge, setKeyCodesShown } from '../components/match';
 import { useWaveform, Waveform } from '../components/Waveform';
 import { searchTracks } from '../App';
 import { useDebounced } from '../hooks/hooks';
+import { FlowBuilder } from './library/FlowBuilder';
+import { NextTracks } from './library/NextTracks';
 
 type Source = { kind: 'builtin'; id: string } | { kind: 'playlist'; id: string } | { kind: 'folder'; id: string } | { kind: 'duplicates' } | { kind: 'versions' };
 
-type SortKey = 'title' | 'artist' | 'bpm' | 'key' | 'durationSec' | 'dateAdded' | 'rating' | 'energy';
+type SortKey = 'title' | 'artist' | 'bpm' | 'key' | 'durationSec' | 'dateAdded' | 'rating' | 'energy' | 'genre';
+
+// Long enough for a double-click to land on the same row before the list is sorted around the clicked track.
+const RESORT_MS = 350;
 
 export function LibraryView() {
   const { tracks, playlists, folders, selectedTrackId, selection, selectTrack, setSelection, toast } = useStore();
@@ -21,6 +31,11 @@ export function LibraryView() {
   const [q, setQ] = useState('');
   const dq = useDebounced(q, 120);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: 'dateAdded', dir: -1 });
+  const [matchFirst, setMatchFirst] = useState(true);
+  const [onlyMatches, setOnlyMatches] = useState(false);
+  const [showKeys, setShowKeys] = useState(keyCodesShown);
+  const [refId, setRefId] = useState(selectedTrackId);
+  const [flowFrom, setFlowFrom] = useState<Track | null>(null);
   const [dupIds, setDupIds] = useState<string[][]>([]);
   const [editing, setEditing] = useState<Playlist | 'new-smart' | null>(null);
 
@@ -28,6 +43,24 @@ export function LibraryView() {
     if (source.kind === 'duplicates') void api.duplicates().then((g) => setDupIds(g.map((x) => x.trackIds)));
     if (source.kind === 'versions') void api.versionGroups().then((g) => setDupIds(g.map((x) => x.trackIds)));
   }, [source, tracks]);
+
+  // The track everything is compared with. Picking several tracks for a bulk edit keeps the last one.
+  const picking = selection.length > 1;
+  useEffect(() => {
+    if (picking) return;
+    const id = setTimeout(() => setRefId(selectedTrackId), selectedTrackId ? RESORT_MS : 0);
+    return () => clearTimeout(id);
+  }, [selectedTrackId, picking]);
+  const picked = refId ? tracks.find((t) => t.id === refId) ?? null : null;
+  const phrases = useMemo(() => parsePhrases(dq, tracks, picked), [dq, tracks, picked]);
+  const reference = phrases?.reference ?? picked; // "fits with ..." in the search names its own track
+  const matches = useMemo(() => {
+    const m = new Map<string, TrackMatch>();
+    if (reference) for (const t of tracks) if (t.id !== reference.id) m.set(t.id, matchTracks(reference, t));
+    return m;
+  }, [tracks, reference]);
+  const keepOrder = (source.kind === 'playlist' && playlists.find((p) => p.id === source.id)?.kind === 'playlist') || source.kind === 'duplicates' || source.kind === 'versions';
+  const byMatch = !!reference && matchFirst && !keepOrder;
 
   const list = useMemo(() => {
     let base: Track[];
@@ -45,26 +78,45 @@ export function LibraryView() {
         base = pl.trackIds.map((id) => byId.get(id)!).filter(Boolean);
       }
     }
-    const res = searchTracks(base, dq);
-    const keepOrder = (source.kind === 'playlist' && playlists.find((p) => p.id === source.id)?.kind === 'playlist') || source.kind === 'duplicates' || source.kind === 'versions';
+    let res = searchTracks(base, dq);
+    if (phrases) {
+      // Everyday phrases, plus any track that literally has those words in its title or tags.
+      const literal = new Set(res.map((t) => t.id));
+      const meant = new Set(searchTracks(base.filter(phrases.test), phrases.rest).map((t) => t.id));
+      res = base.filter((t) => literal.has(t.id) || meant.has(t.id));
+    }
+    if (reference && onlyMatches) res = res.filter((t) => t.id === reference.id || !['clash', 'unknown'].includes(matches.get(t.id)!.label));
     if (keepOrder && !dq) return res;
     const k = sort.key;
     return [...res].sort((a, b) => {
+      if (byMatch) {
+        if (a.id === reference.id || b.id === reference.id) return a.id === reference.id ? -1 : 1;
+        const d = compareMatch(matches.get(a.id)!, matches.get(b.id)!);
+        if (d) return d;
+      }
+      if (k === 'genre') return a.title.localeCompare(b.title); // grouped below
       const va = a[k] ?? (typeof a[k] === 'number' ? -1 : '');
       const vb = b[k] ?? (typeof b[k] === 'number' ? -1 : '');
       return (va < vb ? -1 : va > vb ? 1 : 0) * sort.dir;
     });
-  }, [tracks, playlists, source, dq, sort, dupIds]);
+  }, [tracks, playlists, source, dq, sort, dupIds, reference, matches, onlyMatches, byMatch, keepOrder, phrases]);
+
+  // Sorted by genre, the list gets a heading per genre.
+  const byGenre = sort.key === 'genre' && !byMatch && !keepOrder;
+  const rows = useMemo<Array<Track | GenreGroup<Track>>>(() => (byGenre ? groupByGenre(list, sort.dir).flatMap((g) => [g, ...g.tracks]) : list), [byGenre, list, sort.dir]);
+  const shown = useMemo(() => rows.filter((r): r is Track => 'id' in r), [rows]);
+  const missingGenre = useMemo(() => tracks.filter((t) => !t.genre).length, [tracks]);
 
   const selected = selectedTrackId ? tracks.find((t) => t.id === selectedTrackId) : null;
 
-  const onRowClick = (e: React.MouseEvent, t: Track, i: number) => {
+  const onRowClick = (e: React.MouseEvent, t: Track) => {
     if (e.ctrlKey || e.metaKey) {
       setSelection(selection.includes(t.id) ? selection.filter((x) => x !== t.id) : [...selection, t.id]);
     } else if (e.shiftKey && selectedTrackId) {
-      const a = list.findIndex((x) => x.id === selectedTrackId);
-      const [s, en] = a < i ? [a, i] : [i, a];
-      setSelection(list.slice(s, en + 1).map((x) => x.id));
+      const a = shown.findIndex((x) => x.id === selectedTrackId);
+      const b = shown.indexOf(t);
+      const [s, en] = a < b ? [a, b] : [b, a];
+      setSelection(shown.slice(s, en + 1).map((x) => x.id));
     } else {
       setSelection([t.id]);
     }
@@ -72,29 +124,40 @@ export function LibraryView() {
   };
 
   const sortBtn = (key: SortKey, label: string, cls = '') => (
-    <button className={`text-left hover:text-white ${sort.key === key ? 'text-white' : ''} ${cls}`} onClick={() => setSort({ key, dir: sort.key === key ? (-sort.dir as 1 | -1) : 1 })}>
+    <button
+      className={`text-left hover:text-white transition-colors ${!byMatch && sort.key === key ? 'text-[var(--gold)]' : ''} ${cls}`}
+      onClick={() => {
+        setSort({ key, dir: !byMatch && sort.key === key ? (-sort.dir as 1 | -1) : 1 });
+        setMatchFirst(false);
+      }}
+    >
       {label}
-      {sort.key === key ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}
+      {!byMatch && sort.key === key ? (sort.dir === 1 ? ' ▲' : ' ▼') : ''}
     </button>
   );
 
+  // Rating gives way to the match while a track is picked; Track DNA still shows it.
+  // A picked track shows the match instead of the genre, unless the list is sorted by genre.
+  const showGenre = !reference || byGenre;
+  const columns = { gridTemplateColumns: ['28px', 'minmax(0,1fr)', '60px', ...(showGenre ? ['minmax(110px,0.45fr)'] : []), ...(reference ? ['148px'] : []), ...(showKeys ? ['56px'] : []), '48px', ...(reference ? [] : ['72px'])].join(' ') };
+
   return (
-    <div className="h-full grid grid-cols-12 gap-2 p-2 min-h-0">
+    <div className="h-full grid grid-cols-12 gap-3 p-3 min-h-0">
       <Panel
         title="COLLECTIONS"
         className="col-span-3 min-h-0"
-        bodyClass="overflow-auto p-2 space-y-3"
+        bodyClass="overflow-auto p-3 space-y-5"
         right={
           <>
             <button title="Add music folder" onClick={() => void api.addFolderDialog().catch((e) => toast('error', errText(e)))} className="text-slate-400 hover:text-white">
-              <FolderPlus className="w-3.5 h-3.5" />
+              <FolderPlus className="w-4 h-4" />
             </button>
           </>
         }
       >
         {(['INBOX', 'MY MUSIC', 'DJ READY', 'MAINTENANCE'] as const).map((g) => (
           <div key={g}>
-            <div className="label mb-1">{g}</div>
+            <div className="label mb-1.5 px-2.5">{g}</div>
             {BUILTIN_COLLECTIONS.filter((c) => c.group === g).map((c) => (
               <TreeItem key={c.id} active={source.kind === 'builtin' && source.id === c.id} onClick={() => setSource({ kind: 'builtin', id: c.id })} count={filterByRules(tracks, c.rules).length} title={c.hint} testId={`col-${c.id}`}>
                 {c.name}
@@ -113,7 +176,7 @@ export function LibraryView() {
           </div>
         ))}
         <div>
-          <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center justify-between mb-1.5 px-2.5">
             <span className="label">PLAYLISTS</span>
             <span className="flex gap-1.5">
               <button
@@ -144,10 +207,10 @@ export function LibraryView() {
             </span>
           </div>
           <PlaylistTree parentId={null} source={source} setSource={setSource} onEdit={setEditing} depth={0} />
-          {!playlists.length && <p className="text-[10px] text-slate-500">No playlists yet.</p>}
+          {!playlists.length && <p className="text-[13px] text-slate-500">No playlists yet.</p>}
         </div>
         <div>
-          <div className="label mb-1">FOLDERS</div>
+          <div className="label mb-1.5 px-2.5">FOLDERS</div>
           {folders.map((f) => (
             <TreeItem key={f.id} active={source.kind === 'folder' && source.id === f.id} onClick={() => setSource({ kind: 'folder', id: f.id })} count={f.trackCount} title={f.path}>
               <span className={f.online ? '' : 'text-amber-300'}>
@@ -155,7 +218,7 @@ export function LibraryView() {
               </span>
             </TreeItem>
           ))}
-          {!folders.length && <p className="text-[10px] text-slate-500">Drop a folder anywhere in the window.</p>}
+          {!folders.length && <p className="text-[13px] text-slate-500">Drop a folder anywhere in the window.</p>}
         </div>
       </Panel>
 
@@ -163,79 +226,163 @@ export function LibraryView() {
         title={sourceTitle(source, playlists, folders)}
         className="col-span-5 min-h-0"
         bodyClass="flex flex-col min-h-0"
-        right={<span className="text-[9px] font-mono text-slate-400" data-testid="library-count">{list.length} TRACKS</span>}
+        right={<span className="text-[12px] font-mono font-medium tracking-wide px-2.5 py-1 rounded-full bg-white/[0.05] text-slate-300" data-testid="library-count">{list.length} TRACKS</span>}
       >
-        <div className="p-2 flex items-center gap-2 border-b border-white/[0.05]">
+        <div className="px-3 py-3 flex items-center gap-2 border-b border-white/[0.05]">
           <div className="relative flex-1">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-2.5 top-2" />
-            <input data-testid="library-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search · 124 = BPM · 8A = key" className="field w-full pl-8" />
+            <Search className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input data-testid="library-search" value={q} onChange={(e) => setQ(e.target.value)} placeholder={showKeys ? 'Search · 124 = BPM · 8A = key' : 'Try "fits with …", "calm" or "a bit faster"'} className="field w-full !pl-10 !py-2" />
           </div>
+          <Btn
+            active={byGenre}
+            testId="sort-genre"
+            disabled={keepOrder}
+            title={keepOrder ? 'This list keeps its own order' : 'Put the tracks in groups, one per genre'}
+            onClick={() => {
+              setSort(byGenre ? { key: 'dateAdded', dir: -1 } : { key: 'genre', dir: 1 });
+              setMatchFirst(byGenre);
+            }}
+          >
+            BY GENRE
+          </Btn>
+          <Btn
+            active={showKeys}
+            testId="toggle-keys"
+            title="Show the key codes DJs use, such as 8A. You do not need them: the match already takes them into account."
+            onClick={() => {
+              setKeyCodesShown(!showKeys);
+              setShowKeys(!showKeys);
+            }}
+          >
+            KEY CODES
+          </Btn>
         </div>
+        {phrases && (
+          <p className="px-4 py-2 text-[14px] text-slate-300 border-b border-white/[0.05]" data-testid="search-understood">
+            {phrases.understood.length > 0 && (
+              <>
+                Showing: <span className="text-white">{phrases.understood.join(' · ')}</span>{' '}
+              </>
+            )}
+            {phrases.problem && <span className="text-amber-200">{phrases.problem}</span>}
+          </p>
+        )}
+        {reference && (
+          <div className="px-4 py-2.5 flex items-center gap-2 flex-wrap border-b border-white/[0.05] bg-emerald-400/[0.05]" data-testid="match-bar">
+            <span className="text-[14px] text-slate-300 truncate flex-1 min-w-[160px]">
+              What fits after <b className="font-semibold text-white">{reference.title}</b>
+            </span>
+            {!keepOrder && (
+              <Btn size="xs" active={matchFirst} onClick={() => setMatchFirst(!matchFirst)} testId="match-first">
+                BEST FIRST
+              </Btn>
+            )}
+            <Btn size="xs" active={onlyMatches} onClick={() => setOnlyMatches(!onlyMatches)} testId="only-matches">
+              ONLY MATCHES
+            </Btn>
+            <Btn
+              size="xs"
+              title="Back to the normal list"
+              testId="clear-match"
+              onClick={() => {
+                setSelection([]);
+                selectTrack(null);
+                if (phrases?.reference) setQ('');
+              }}
+            >
+              CLEAR
+            </Btn>
+          </div>
+        )}
+        {byGenre && <GenreStatus missing={missingGenre} />}
         {selection.length > 1 && <BulkBar ids={selection} onDone={() => setSelection([])} />}
-        <div className="grid grid-cols-[22px_1fr_52px_34px_44px_58px] gap-2 px-3 py-1 text-[9px] font-mono text-slate-400 border-b border-white/[0.05]">
+        <div style={columns} className="grid gap-3 px-4 py-2 text-[11px] font-semibold tracking-[0.1em] text-slate-500 border-b border-white/[0.05]">
           <span />
           {sortBtn('title', 'TITLE / ARTIST')}
           {sortBtn('bpm', 'BPM', 'text-right')}
-          {sortBtn('key', 'KEY')}
+          {showGenre && sortBtn('genre', 'GENRE')}
+          {reference && (
+            <button className={`text-left hover:text-white transition-colors ${byMatch ? 'text-[var(--gold)]' : ''}`} disabled={keepOrder} onClick={() => setMatchFirst(true)}>
+              MATCH{byMatch ? ' ▼' : ''}
+            </button>
+          )}
+          {showKeys && sortBtn('key', 'KEY')}
           {sortBtn('durationSec', 'TIME', 'text-right')}
-          {sortBtn('rating', 'RATING')}
+          {!reference && sortBtn('rating', 'RATING')}
         </div>
-        {list.length ? (
+        {rows.length ? (
           <VirtualList
+            key={byMatch ? reference.id : byGenre ? 'genre' : 'list'} // back to the top when the list is sorted around a new track
             testId="track-list"
             className="flex-1 min-h-0"
-            items={list}
-            rowHeight={38}
-            render={(t, i) => (
+            items={rows}
+            rowHeight={56}
+            render={(t, i) => {
+              if (!('id' in t)) {
+                return (
+                  <div data-testid="genre-heading" className="h-full flex items-end gap-2.5 px-4 pb-2 border-b border-[var(--gold)]/40 bg-black/30">
+                    <span className="text-[19px] font-semibold text-[var(--gold)] truncate">{t.name || 'No genre yet'}</span>
+                    <span className="text-[14px] text-slate-300 pb-px whitespace-nowrap">{t.tracks.length === 1 ? '1 track' : `${t.tracks.length} tracks`}</span>
+                  </div>
+                );
+              }
+              const match = matches.get(t.id);
+              const dim = match?.label === 'clash';
+              return (
               <div
                 role="row"
                 aria-selected={selection.includes(t.id)}
                 data-testid="track-row"
-                onClick={(e) => onRowClick(e, t, i)}
-                onDoubleClick={() => void preview.play(t.id, list.map((x) => x.id))}
-                className={`grid grid-cols-[22px_1fr_52px_34px_44px_58px] gap-2 items-center px-3 h-full cursor-default border-b border-white/[0.03] ${
-                  selection.includes(t.id) ? 'bg-[#0EA5E9]/15' : 'hover:bg-white/[0.04]'
+                onClick={(e) => onRowClick(e, t)}
+                onDoubleClick={() => void preview.play(t.id, shown.map((x) => x.id))}
+                style={columns}
+                className={`group grid gap-3 items-center px-4 h-full cursor-default border-b border-white/[0.05] transition-colors duration-150 ${
+                  selection.includes(t.id) ? 'bg-[var(--gold)]/[0.12] shadow-[inset_3px_0_0_var(--gold)]' : i % 2 ? 'bg-white/[0.035] hover:bg-white/[0.07]' : 'hover:bg-white/[0.06]'
                 } ${t.fileStatus !== 'ok' ? 'opacity-60' : ''}`}
               >
                 <button
                   aria-label={`Preview ${t.title}`}
                   onClick={(e) => {
                     e.stopPropagation();
-                    void preview.play(t.id, list.map((x) => x.id));
+                    void preview.play(t.id, shown.map((x) => x.id));
                   }}
                   disabled={t.fileStatus !== 'ok'}
-                  className="text-[#0EA5E9] hover:text-white disabled:text-slate-600"
+                  className="w-7 h-7 rounded-full flex items-center justify-center text-slate-400 group-hover:text-[#0a0b0e] group-hover:bg-[#f5f1e8] hover:scale-110 transition-all disabled:text-slate-700 disabled:group-hover:bg-transparent"
                 >
-                  <Play className="w-3.5 h-3.5" />
+                  <Play className="w-3.5 h-3.5 fill-current ml-px" />
                 </button>
                 <div className="min-w-0">
-                  <div className="text-[11px] text-white truncate flex items-center gap-1">
+                  <div className={`text-[15px] truncate flex items-center gap-1.5 ${dim ? 'text-slate-500' : 'font-medium text-white'}`}>
                     {t.favorite && <Heart className="w-3 h-3 text-pink-400 fill-pink-400 shrink-0" />}
-                    {t.isDemo && <span className="text-[7px] font-mono px-1 rounded bg-white/10 text-slate-300">DEMO</span>}
-                    {t.isOwnProduction && <span className="text-[7px] font-mono px-1 rounded bg-[#D8B56A]/20 text-[#D8B56A]">MINE</span>}
+                    {t.isDemo && <span className="text-[11px] font-mono px-1 rounded bg-white/10 text-slate-300">DEMO</span>}
+                    {t.isOwnProduction && <span className="text-[11px] font-mono px-1 rounded bg-[#C9A66B]/20 text-[#C9A66B]">MINE</span>}
                     <span className="truncate">{t.title}</span>
                   </div>
-                  <div className="text-[9px] text-slate-400 truncate flex items-center gap-1">
+                  <div className={`text-[13px] truncate flex items-center gap-1 ${dim ? 'text-slate-500' : 'text-slate-400'}`}>
                     {t.fileStatus !== 'ok' && <AlertTriangle className="w-3 h-3 text-amber-400 shrink-0" />}
                     {t.analysisState === 'running' && <Loader2 className="w-3 h-3 animate-spin shrink-0" />}
                     {t.artist || <Unknown label="Unknown artist" />}
                     {t.versionLabel ? ` · ${t.versionLabel}` : ''}
                   </div>
                 </div>
-                <span className={`text-[10px] font-mono text-right ${t.bpm ? 'text-white' : 'text-slate-600'}`}>{t.bpm ? t.bpm.toFixed(1) : '—'}</span>
-                <span className={`text-[10px] font-mono ${t.key ? 'text-white' : 'text-slate-600'}`}>{t.key ?? '—'}</span>
-                <span className="text-[10px] font-mono text-slate-300 text-right">{fmtTime(t.durationSec)}</span>
-                <Stars value={t.rating} />
+                <span className={`text-[15px] font-mono font-medium text-right ${!t.bpm ? 'text-slate-600' : dim ? 'text-slate-500' : 'text-amber-300'}`}>{t.bpm ? t.bpm.toFixed(1) : '—'}</span>
+                {showGenre && <GenreLabel t={t} dim={dim} />}
+                {reference && <span>{match ? <MatchBadge match={match} /> : <span className="text-[13px] font-semibold text-[var(--gold)]">SELECTED</span>}</span>}
+                {showKeys && <KeyBadge k={t.key} />}
+                <span className={`text-[13px] font-mono text-right ${dim ? 'text-slate-500' : 'text-slate-300'}`}>{fmtTime(t.durationSec)}</span>
+                {!reference && <Stars value={t.rating} />}
               </div>
-            )}
+              );
+            }}
           />
         ) : (
           <EmptyList hasTracks={tracks.length > 0} />
         )}
       </Panel>
 
-      <div className="col-span-4 min-h-0">{selected ? <TrackDna key={selected.id} t={selected} /> : <Panel title="TRACK DNA" className="h-full" bodyClass="p-4 text-xs text-slate-400">Select a track to see its details, analysis and sources.</Panel>}</div>
+      <div className="col-span-4 min-h-0">{selected ? <TrackDna key={selected.id} t={selected} showKeys={showKeys} onBuildFlow={() => setFlowFrom(selected)} /> : <Panel title="TRACK DNA" className="h-full" bodyClass="p-4 text-sm text-slate-300">Click a track to see what fits after it.</Panel>}</div>
 
+      {flowFrom && <FlowBuilder start={flowFrom} onClose={() => setFlowFrom(null)} onSaved={(id) => setSource({ kind: 'playlist', id })} />}
       {editing && <SmartEditor playlist={editing === 'new-smart' ? null : editing} onClose={() => setEditing(null)} onSaved={(id) => setSource({ kind: 'playlist', id })} />}
     </div>
   );
@@ -272,11 +419,11 @@ function TreeItem({ children, active, onClick, count, title, testId, depth = 0 }
       data-testid={testId}
       onClick={onClick}
       title={title}
-      style={{ paddingLeft: 8 + depth * 12 }}
-      className={`w-full flex items-center justify-between gap-2 pr-2 py-1 rounded-lg text-[11px] text-left ${active ? 'bg-[#A855F7]/20 text-white border border-[#A855F7]/30' : 'text-slate-300 hover:bg-white/5 border border-transparent'}`}
+      style={{ paddingLeft: 10 + depth * 12 }}
+      className={`w-full flex items-center justify-between gap-2 pr-2.5 py-1.5 rounded-lg text-[15px] text-left transition-colors ${active ? 'bg-white/[0.07] text-white shadow-[inset_2px_0_0_var(--gold)]' : 'text-slate-300 hover:bg-white/[0.04] hover:text-white'}`}
     >
       <span className="truncate">{children}</span>
-      {count !== undefined && <span className="text-[9px] font-mono text-slate-500">{count}</span>}
+      {count !== undefined && <span className={`text-[12px] font-mono ${active ? 'text-[var(--gold)]' : count ? 'text-slate-500' : 'text-slate-700'}`}>{count}</span>}
     </button>
   );
 }
@@ -361,6 +508,7 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
   const playlists = useMemo(() => allPlaylists.filter((p) => p.kind === 'playlist'), [allPlaylists]);
   const toast = useStore((s) => s.toast);
   const [tag, setTag] = useState('');
+  const [genre, setGenre] = useState('');
   const apply = async (patch: TrackPatch & { addTags?: string[] }, msg: string) => {
     try {
       await api.bulkPatch(ids, patch);
@@ -370,8 +518,8 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
     }
   };
   return (
-    <div className="px-2 py-1.5 flex items-center gap-1.5 flex-wrap border-b border-white/[0.05] bg-[#0EA5E9]/10" data-testid="bulk-bar">
-      <span className="text-[9px] font-mono text-sky-200">{ids.length} SELECTED</span>
+    <div className="px-3 py-2 flex items-center gap-2 flex-wrap border-b border-white/[0.05] bg-[var(--gold)]/[0.08]" data-testid="bulk-bar">
+      <span className="text-[13px] font-mono font-medium text-[var(--gold)]">{ids.length} SELECTED</span>
       <Btn size="xs" onClick={() => void apply({ favorite: true }, 'Marked favorite')}>
         <Heart className="w-3 h-3" /> FAV
       </Btn>
@@ -379,6 +527,10 @@ function BulkBar({ ids, onDone }: { ids: string[]; onDone: () => void }) {
       <input value={tag} onChange={(e) => setTag(e.target.value)} placeholder="tag" className="field w-20 py-0.5" />
       <Btn size="xs" disabled={!tag.trim()} onClick={() => void apply({ addTags: [tag.trim().toLowerCase()] }, `Tagged "${tag.trim()}"`).then(() => setTag(''))}>
         + TAG
+      </Btn>
+      <input value={genre} onChange={(e) => setGenre(e.target.value)} placeholder="genre" list="genre-choices" className="field w-32 py-0.5" />
+      <Btn size="xs" disabled={!genre.trim()} onClick={() => void apply({ genre: genre.trim() }, `Genre set to "${genre.trim()}"`).then(() => setGenre(''))}>
+        SET GENRE
       </Btn>
       <select
         className="field py-0.5"
@@ -418,7 +570,7 @@ const VERSION_ROLES: Array<{ v: VersionRole; label: string }> = [
   { v: 'do_not_play', label: 'Do not play' }
 ];
 
-function TrackDna({ t }: { t: Track }) {
+function TrackDna({ t, showKeys, onBuildFlow }: { t: Track; showKeys: boolean; onBuildFlow: () => void }) {
   const toast = useStore((s) => s.toast);
   const allPlaylists = useStore((s) => s.playlists);
   const playlists = useMemo(() => allPlaylists.filter((p) => p.kind === 'playlist'), [allPlaylists]);
@@ -449,7 +601,7 @@ function TrackDna({ t }: { t: Track }) {
     <Panel
       title="TRACK DNA"
       className="h-full"
-      bodyClass="overflow-auto p-3 space-y-3"
+      bodyClass="overflow-auto p-4 space-y-4"
       right={
         <span className="flex gap-1">
           <Btn size="xs" cat="mixing" onClick={() => void preview.play(t.id)} disabled={t.fileStatus !== 'ok'} testId="dna-preview">
@@ -466,13 +618,13 @@ function TrackDna({ t }: { t: Track }) {
     >
       <div>
         <input
-          className="bg-transparent font-display text-lg tracking-wide text-white w-full outline-none focus:bg-black/40 rounded px-1 -mx-1"
+          className="bg-transparent font-display text-[24px] tracking-tight text-white w-full outline-none focus:bg-black/40 rounded-md px-1 -mx-1"
           defaultValue={t.title}
           onBlur={(e) => e.target.value.trim() && e.target.value !== t.title && void patch({ title: e.target.value.trim() })}
           aria-label="Title"
         />
         <input
-          className="bg-transparent text-xs text-slate-300 w-full outline-none focus:bg-black/40 rounded px-1 -mx-1"
+          className="bg-transparent text-[16px] text-slate-400 w-full outline-none focus:bg-black/40 rounded-md px-1 -mx-1"
           defaultValue={t.artist}
           placeholder="Unknown artist"
           onBlur={(e) => e.target.value !== t.artist && void patch({ artist: e.target.value })}
@@ -481,7 +633,7 @@ function TrackDna({ t }: { t: Track }) {
       </div>
 
       {t.fileStatus !== 'ok' && (
-        <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 p-2 text-[11px] text-amber-200 flex items-center justify-between gap-2">
+        <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 p-2 text-[14px] text-amber-200 flex items-center justify-between gap-2">
           <span>
             File is <b>{t.fileStatus}</b>. The record is kept{t.fileStatus === 'offline' ? ' — the drive may be disconnected' : ''}.
           </span>
@@ -491,20 +643,24 @@ function TrackDna({ t }: { t: Track }) {
         </div>
       )}
 
-      <Waveform data={wf} position={p.trackId === t.id ? p.position : 0} duration={t.durationSec} cues={cues} height={64} onSeek={(s) => (p.trackId === t.id ? preview.seek(s) : void preview.play(t.id).then(() => preview.seek(s)))} className="rounded bg-black/40" />
+      <Waveform data={wf} position={p.trackId === t.id ? p.position : 0} duration={t.durationSec} cues={cues} height={64} onSeek={(s) => (p.trackId === t.id ? preview.seek(s) : void preview.play(t.id).then(() => preview.seek(s)))} className="rounded-xl bg-black/40" />
+
+      <NextTracks t={t} onBuildFlow={onBuildFlow} />
 
       <div className="grid grid-cols-2 gap-2">
         <ValueCell label="BPM" source={t.bpmSource} confidence={t.bpmConfidence} method={det('bpm')}>
           <NumberEdit value={t.bpm} step={0.01} min={40} max={250} onCommit={(v) => void patch({ bpm: v })} testId="dna-bpm" />
         </ValueCell>
-        <ValueCell label="KEY (CAMELOT)" source={t.keySource} confidence={t.keyConfidence} method={det('key')}>
-          <TextEdit value={t.key} onCommit={(v) => void patch({ key: v || null })} placeholder="UNKNOWN" />
-        </ValueCell>
+        {showKeys && (
+          <ValueCell label="KEY (CAMELOT)" source={t.keySource} confidence={t.keyConfidence} method={det('key')}>
+            <TextEdit value={t.key} onCommit={(v) => void patch({ key: v || null })} placeholder="UNKNOWN" />
+          </ValueCell>
+        )}
         <ValueCell label="ENERGY (ESTIMATE)" source={t.energySource} method={det('energy')}>
           <NumberEdit value={t.energy} step={0.1} min={0} max={10} onCommit={(v) => void patch({ energy: v })} />
         </ValueCell>
         <ValueCell label="LENGTH">
-          <span className="font-mono text-sm">{fmtTime(t.durationSec)}</span>
+          <span className="font-mono text-[22px] font-semibold tracking-tight">{fmtTime(t.durationSec)}</span>
         </ValueCell>
         <ValueCell label="LOUDNESS (RMS / PEAK)">
           <span className="font-mono text-xs">{t.rmsDb !== null ? `${t.rmsDb.toFixed(1)} / ${t.peakDb?.toFixed(1)} dBFS` : <Unknown />}</span>
@@ -514,7 +670,7 @@ function TrackDna({ t }: { t: Track }) {
         </ValueCell>
       </div>
 
-      <div className="flex items-center gap-3 flex-wrap text-[11px]">
+      <div className="flex items-center gap-3 flex-wrap text-[14px]">
         <Stars value={t.rating} onChange={(v) => void patch({ rating: v })} />
         <label className="flex items-center gap-1">
           <input type="checkbox" checked={t.favorite} onChange={(e) => void patch({ favorite: e.target.checked })} /> <Heart className="w-3 h-3" /> Favorite
@@ -528,10 +684,7 @@ function TrackDna({ t }: { t: Track }) {
       </div>
 
       <div className="grid grid-cols-2 gap-2">
-        <label className="space-y-0.5">
-          <span className="label">GENRE</span>
-          <TextEdit value={t.genre || null} onCommit={(v) => void patch({ genre: v })} placeholder="UNKNOWN" />
-        </label>
+        <GenreField t={t} onSave={(genre) => void patch({ genre })} />
         <label className="space-y-0.5">
           <span className="label">VERSION ROLE</span>
           <select className="field w-full" value={t.versionRole} onChange={(e) => void patch({ versionRole: e.target.value as VersionRole })}>
@@ -548,7 +701,7 @@ function TrackDna({ t }: { t: Track }) {
         <span className="label">TAGS</span>
         <div className="flex flex-wrap gap-1">
           {t.tags.map((tag) => (
-            <button key={tag} onClick={() => void patch({ tags: t.tags.filter((x) => x !== tag) })} className="text-[10px] px-1.5 py-0.5 rounded-full bg-white/10 hover:bg-red-500/30" title="Remove tag">
+            <button key={tag} onClick={() => void patch({ tags: t.tags.filter((x) => x !== tag) })} className="text-[13px] px-2.5 py-1 rounded-full bg-white/[0.07] border border-white/[0.06] hover:bg-red-500/25 hover:border-red-400/40 transition-colors" title="Remove tag">
               {tag} ×
             </button>
           ))}
@@ -602,9 +755,9 @@ function TrackDna({ t }: { t: Track }) {
         <Sparkles className="hidden" />
       </div>
 
-      {usedIn.length > 0 && <p className="text-[10px] text-sky-300">Used in {usedIn.length} set(s): {[...new Set(usedIn.map((u) => u.setName))].join(', ')}</p>}
+      {usedIn.length > 0 && <p className="text-[13px] text-sky-300">Used in {usedIn.length} set(s): {[...new Set(usedIn.map((u) => u.setName))].join(', ')}</p>}
 
-      <div className="rounded-lg bg-black/30 p-2 space-y-0.5 text-[10px] font-mono text-slate-400 select-text">
+      <div className="rounded-xl bg-black/30 border border-white/[0.04] px-3 py-2.5 space-y-1 text-[12px] font-code text-slate-500 select-text">
         <div className="truncate" title={t.path}>
           {t.path}
         </div>
@@ -618,6 +771,65 @@ function TrackDna({ t }: { t: Track }) {
         {details.length > 0 && <div>Method: {details[0].method} {details[0].version}</div>}
       </div>
     </Panel>
+  );
+}
+
+/** What is going on when tracks still lack a genre. */
+function GenreStatus({ missing }: { missing: number }) {
+  const analysis = useStore((s) => s.analysis);
+  const left = analysis ? analysis.queued + analysis.running : 0;
+  if (!missing && !left) return null;
+  const one = missing === 1;
+  return (
+    <p className="px-4 py-2 text-[14px] text-slate-300 border-b border-white/[0.05]" data-testid="genre-status">
+      {left > 0 && !analysis?.paused
+        ? `Listening to your music to find the genre. ${left} left, about half a minute each.`
+        : left > 0
+          ? 'Analysis is paused. Genres are found when it continues.'
+          : `EchoLive could not find a genre for ${one ? '1 track' : `${missing} tracks`}. Click ${one ? 'it' : 'one'} and type the genre in Track DNA.`}
+    </p>
+  );
+}
+
+function GenreField({ t, onSave }: { t: Track; onSave: (genre: string) => void }) {
+  const tracks = useStore((s) => s.tracks);
+  const choices = useMemo(() => genreChoices(tracks), [tracks]);
+  const guessed = isGuessed(t);
+  return (
+    <div className="space-y-1" data-testid="dna-genre">
+      <label className="block space-y-0.5">
+        <span className="label">GENRE</span>
+        <input
+          key={t.genre}
+          list="genre-choices"
+          className="field w-full !text-[16px]"
+          defaultValue={t.genre}
+          placeholder="Choose or type a genre"
+          onBlur={(e) => e.target.value.trim() !== t.genre && onSave(e.target.value.trim())}
+          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        />
+        <datalist id="genre-choices">
+          {choices.map((g) => (
+            <option key={g} value={g} />
+          ))}
+        </datalist>
+      </label>
+      {guessed && (
+        <div className="space-y-1.5">
+          <p className="text-[14px] text-slate-300">{isUnsure(t) ? 'Guessed from the sound. Not sure.' : 'Guessed from the sound.'}</p>
+          <div className="flex gap-1.5 flex-wrap">
+            <Btn size="xs" onClick={() => onSave(t.genre)} testId="genre-keep">
+              THAT IS RIGHT
+            </Btn>
+            {t.genreAlternative && (
+              <Btn size="xs" onClick={() => onSave(t.genreAlternative!)} testId="genre-alternative" title="The second-best guess">
+                IT IS {t.genreAlternative.toUpperCase()}
+              </Btn>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -636,12 +848,12 @@ function usePreviewPos(_id: string) {
 
 function ValueCell({ label, source, confidence, method, children }: { label: string; source?: Track['bpmSource']; confidence?: number | null; method?: { method: string; version: string; confidence: number | null; value: unknown }; children: React.ReactNode }) {
   return (
-    <div className="rounded-lg bg-white/[0.03] border border-white/5 p-2 space-y-1" title={method ? `Measured by ${method.method} ${method.version}: ${String(method.value)}` : undefined}>
-      <div className="flex items-center justify-between gap-1">
-        <span className="label">{label}</span>
-        {source && <SourceBadge source={source} confidence={confidence} />}
+    <div className="rounded-xl bg-white/[0.03] border border-white/[0.05] px-3 py-2.5 space-y-1.5" title={method ? `Measured by ${method.method} ${method.version}: ${String(method.value)}` : undefined}>
+      <span className="label !text-[11px] leading-tight block">{label}</span>
+      <div className="flex items-end justify-between gap-2">
+        <div className="min-w-0 flex-1">{children}</div>
+        {source && <span className="shrink-0 mb-1"><SourceBadge source={source} confidence={confidence} /></span>}
       </div>
-      {children}
     </div>
   );
 }
@@ -652,7 +864,7 @@ function NumberEdit({ value, step, min, max, onCommit, testId }: { value: number
   return (
     <input
       data-testid={testId}
-      className="bg-transparent font-mono text-sm w-full outline-none focus:bg-black/40 rounded px-1 -mx-1 placeholder:text-slate-600 placeholder:italic"
+      className="bg-transparent font-mono text-[22px] font-semibold tracking-tight w-full outline-none focus:bg-black/40 rounded-md px-1 -mx-1 placeholder:text-slate-600 placeholder:italic placeholder:text-base placeholder:font-normal"
       value={v}
       placeholder="UNKNOWN"
       inputMode="decimal"
@@ -674,7 +886,7 @@ function TextEdit({ value, onCommit, placeholder }: { value: string | null; onCo
   return (
     <input
       key={value ?? ''}
-      className="bg-transparent font-mono text-sm w-full outline-none focus:bg-black/40 rounded px-1 -mx-1 placeholder:text-slate-600 placeholder:italic"
+      className="bg-transparent font-mono text-[22px] font-semibold tracking-tight w-full outline-none focus:bg-black/40 rounded-md px-1 -mx-1 placeholder:text-slate-600 placeholder:italic placeholder:text-base placeholder:font-normal"
       defaultValue={value ?? ''}
       placeholder={placeholder}
       onBlur={(e) => e.target.value.trim() !== (value ?? '') && onCommit(e.target.value.trim())}

@@ -11,7 +11,8 @@
 // - This is a preliminary backend. It is not ASIO / low-latency and has no key lock; tempo changes pitch.
 //   The interface (AudioBackend) allows a native engine later without UI changes.
 
-import type { TransitionPlan } from '@shared/types';
+import { NO_FX, presetFx, type TransitionFx, type TransitionPlan } from '@shared/types';
+import { buildUpLength } from '@core/smart/coach';
 import { planCueRouting, type CueMode } from '@core/hardware/routing';
 
 export type DeckId = 'A' | 'B';
@@ -23,6 +24,8 @@ export interface DeckSnapshot {
   loading: boolean;
   error: string | null;
   playing: boolean;
+  /** Plays only for as long as CUE is held down. */
+  previewing: boolean;
   position: number;
   duration: number;
   rate: number;
@@ -75,6 +78,8 @@ export interface EngineSnapshot {
   decks: Record<DeckId, DeckSnapshot>;
   automation: AutomationInfo | null;
   automationProgress: number;
+  /** Deck running a build-up loop. */
+  buildUp: DeckId | null;
   lastTakeover: number | null;
   masterLevel: number;
   sinkId: string;
@@ -103,11 +108,16 @@ class Deck {
   readonly xfade: GainNode;
   readonly analyser: AnalyserNode;
   readonly cueSend: GainNode;
+  /** Echo send (pre-fader) into a feedback delay whose tail goes straight to the master, so it rings out after the channel closes. */
+  readonly echoSend: GainNode;
+  readonly echoDelay: DelayNode;
+  readonly echoFeedback: GainNode;
   pfl = false;
   buffer: AudioBuffer | null = null;
   trackId: string | null = null;
   source: AudioBufferSourceNode | null = null;
   playing = false;
+  previewing = false;
   loading = false;
   error: string | null = null;
   // position anchor
@@ -154,6 +164,18 @@ class Deck {
     this.cueSend = ctx.createGain();
     this.cueSend.gain.value = 0;
     this.filterNode.connect(this.cueSend).connect(cueBus);
+    this.echoSend = ctx.createGain();
+    this.echoSend.gain.value = 0;
+    this.echoDelay = ctx.createDelay(4);
+    this.echoDelay.delayTime.value = 0.375;
+    this.echoFeedback = ctx.createGain();
+    this.echoFeedback.gain.value = 0.5;
+    const echoTone = ctx.createBiquadFilter();
+    echoTone.type = 'highpass';
+    echoTone.frequency.value = 180; // keep the echo tail from muddying the incoming bass
+    this.filterNode.connect(this.echoSend).connect(this.echoDelay);
+    this.echoDelay.connect(this.echoFeedback).connect(echoTone).connect(this.echoDelay);
+    this.echoDelay.connect(dest);
   }
 
   get duration(): number {
@@ -190,6 +212,7 @@ class Deck {
     const token = ++this.loadToken;
     this.stopSource();
     this.playing = false;
+    this.previewing = false;
     this.loading = true;
     this.error = null;
     this.trackId = trackId;
@@ -218,6 +241,9 @@ class Deck {
     this.loadToken++;
     this.stopSource();
     this.playing = false;
+    this.previewing = false;
+    this.loading = false; // a load that was under way is dropped
+    this.error = null;
     this.buffer = null;
     this.trackId = null;
     this.loop = null;
@@ -265,6 +291,7 @@ class Deck {
   }
 
   pause(at = this.ctx.currentTime): void {
+    this.previewing = false;
     if (!this.playing) return;
     const pos = this.position(at);
     this.stopSource(at);
@@ -296,7 +323,9 @@ class Deck {
 
   setLoop(start: number, end: number, passes: number | null): void {
     const now = this.ctx.currentTime;
-    const pos = this.position(now);
+    let pos = this.position(now);
+    // The audio node wraps at once when the playhead is already at or past the loop end (LOOP OUT).
+    if (this.playing && pos >= end) pos = start + ((pos - end) % (end - start));
     this.loop = { start, end, passesLeft: passes, exitPending: false };
     this.anchorCtx = now;
     this.anchorPos = pos;
@@ -319,6 +348,9 @@ class Deck {
   }
 }
 
+/** A stopped deck this close to its CUE point stands on it. One tick of the jog wheel is 0.02 s. */
+export const atCuePoint = (d: { position: number; cuePoint: number }): boolean => Math.abs(d.position - d.cuePoint) < 0.01;
+
 export class AudioEngine {
   ctx: AudioContext | null = null;
   private masterGain!: GainNode;
@@ -337,6 +369,7 @@ export class AudioEngine {
   sinkId = '';
   private listeners = new Set<() => void>();
   private meterBuf = new Float32Array(1024);
+  private buildUp: { deck: DeckId; timer: number; ending: boolean } | null = null;
   private loopTimers: Record<DeckId, number | null> = { A: null, B: null };
   // headphone cue
   private cueBus!: GainNode;
@@ -551,18 +584,18 @@ export class AudioEngine {
 
   // ---------------------------------------------------------------- manual loops (hardware Loop In / Out / Reloop)
 
-  setLoopIn(deck: DeckId): void {
+  setLoopIn(deck: DeckId, at?: number): void {
     const d = this.decks?.[deck];
     if (!d?.buffer) return;
-    this.loopIn[deck] = d.position();
+    this.loopIn[deck] = at ?? d.position();
     this.emit();
   }
 
-  setLoopOut(deck: DeckId): boolean {
+  setLoopOut(deck: DeckId, at?: number): boolean {
     const d = this.decks?.[deck];
     const start = this.loopIn[deck];
     if (!d?.buffer || start === null) return false;
-    const end = d.position();
+    const end = Math.min(at ?? d.position(), d.duration);
     if (end - start < 0.05) return false;
     d.setLoop(start, end, null);
     this.lastManualLoop[deck] = { start, end };
@@ -611,7 +644,7 @@ export class AudioEngine {
 
   deckAudible(deck: DeckId): boolean {
     const d = this.decks?.[deck];
-    if (!d || !d.playing) return false;
+    if (!d || !d.playing || d.previewing) return false; // a deck held on CUE is not on air yet
     const x = deck === 'A' ? Math.cos((this.crossfader * Math.PI) / 2) : Math.sin((this.crossfader * Math.PI) / 2);
     return d.gainValue * x > 0.05 && !this.muted && this.master > 0.01;
   }
@@ -620,7 +653,8 @@ export class AudioEngine {
     await this.init();
     const d = this.decks[deck];
     if (!d.buffer) return;
-    if (d.playing) d.pause();
+    if (d.previewing) d.previewing = false; // PLAY while CUE is held: the track goes on when CUE is let go
+    else if (d.playing) d.pause();
     else {
       if (d.position() >= d.duration - 0.05) d.seek(d.cuePoint);
       d.play();
@@ -628,16 +662,47 @@ export class AudioEngine {
     this.emit();
   }
 
+  /** Starts a deck `delay` seconds from now at `from` in the file (quantized start). */
+  playAt(deck: DeckId, delay: number, from: number): void {
+    const d = this.decks?.[deck];
+    if (!d?.buffer || !this.ctx) return;
+    d.play(this.ctx.currentTime + Math.max(0, delay), from);
+    this.emit();
+  }
+
+  /**
+   * CUE pressed, as on the XDJ-RX. Playing: back to the CUE point and stop. Stopped somewhere else: the CUE point is
+   * set here. Stopped on the CUE point: plays until cueRelease().
+   */
   cue(deck: DeckId): void {
     const d = this.decks?.[deck];
     if (!d?.buffer) return;
     if (d.playing) {
       d.pause();
       d.seek(d.cuePoint);
-    } else {
-      // set cue at current position (CDJ-style when paused)
-      d.cuePoint = d.position();
-    }
+    } else if (atCuePoint({ position: d.position(), cuePoint: d.cuePoint })) {
+      d.play();
+      d.previewing = true;
+    } else d.cuePoint = d.position();
+    this.emit();
+  }
+
+  /** CUE let go: a deck that played only while it was held goes back to the CUE point. */
+  cueRelease(deck: DeckId): void {
+    const d = this.decks?.[deck];
+    if (!d?.previewing) return;
+    d.previewing = false;
+    d.pause();
+    d.seek(d.cuePoint);
+    this.emit();
+  }
+
+  /** Puts the CUE point somewhere in the track. A stopped deck goes there, so that CUE and PLAY start from it. */
+  setCuePoint(deck: DeckId, sec: number): void {
+    const d = this.decks?.[deck];
+    if (!d?.buffer) return;
+    d.cuePoint = Math.max(0, Math.min(sec, d.duration - 0.05));
+    if (!d.playing) d.seek(d.cuePoint);
     this.emit();
   }
 
@@ -767,6 +832,24 @@ export class AudioEngine {
     return { start, end };
   }
 
+  /**
+   * Auto beat loop like the XDJ-RX pads: loops `beats` beats from the beat the playhead is on, until
+   * the loop is left. Also becomes the loop RELOOP/EXIT jumps back to.
+   */
+  startBeatLoop(deck: DeckId, bpm: number, firstBeat: number, beats: number): { start: number; end: number } | null {
+    const d = this.decks?.[deck];
+    if (!d?.buffer || !this.ctx) return null;
+    const beat = 60 / bpm;
+    const start = Math.max(0, firstBeat + Math.floor((d.position() - firstBeat) / beat + 1e-6) * beat);
+    const end = start + beats * beat;
+    if (end > d.duration - 0.05) return null;
+    d.setLoop(start, end, null);
+    this.lastManualLoop[deck] = { start, end };
+    this.scheduleLoopExit(deck);
+    this.emit();
+    return { start, end };
+  }
+
   private scheduleLoopExit(deck: DeckId): void {
     const d = this.decks[deck];
     if (this.loopTimers[deck]) window.clearInterval(this.loopTimers[deck]!);
@@ -787,6 +870,57 @@ export class AudioEngine {
         }
       }
     }, 25);
+  }
+
+  /**
+   * Build-up: loops from the current bar line in shorter and shorter repeats for four bars, then plays on
+   * from where it started. The audio node makes the jumps; the timer only changes the loop length early in
+   * a repeat, so a late timer is never heard.
+   */
+  startBuildUp(deck: DeckId, bpm: number, firstBeat: number): boolean {
+    const d = this.decks?.[deck];
+    if (!d?.buffer || !d.playing || d.loop || this.buildUp) return false;
+    const beat = 60 / bpm;
+    const pos = d.position();
+    const start = firstBeat + Math.floor((pos - firstBeat) / (4 * beat)) * 4 * beat;
+    if (start < 0 || start + 4 * beat > d.duration - 0.05) return false;
+    d.setLoop(start, start + 4 * beat, null);
+    let loop = d.loop;
+    let length = 4;
+    let beats = (pos - start) / beat;
+    let last = this.ctx!.currentTime;
+    const timer = window.setInterval(() => {
+      const b = this.buildUp;
+      // Another loop, a jump, a stop or a new track: the DJ has taken over this deck.
+      if (!b || d.loop !== loop || !d.playing) return this.stopBuildUp();
+      const now = this.ctx!.currentTime;
+      beats += ((now - last) * d.rate) / beat;
+      last = now;
+      const want = buildUpLength(beats, b.ending);
+      if (want === null) {
+        d.exitLoop();
+        this.stopBuildUp();
+      } else if (want < length && beats % length < want - 0.1) {
+        length = want;
+        d.setLoop(start, start + want * beat, null);
+        loop = d.loop;
+      }
+    }, 20);
+    this.buildUp = { deck, timer, ending: false };
+    this.emit();
+    return true;
+  }
+
+  /** Lets the track run on from the next bar line. */
+  endBuildUp(): void {
+    if (this.buildUp) this.buildUp.ending = true;
+  }
+
+  private stopBuildUp(): void {
+    if (!this.buildUp) return;
+    window.clearInterval(this.buildUp.timer);
+    this.buildUp = null;
+    this.emit();
   }
 
   /** Requests an exit at the end of the current loop pass (phrase-aligned for grid loops). */
@@ -827,7 +961,13 @@ export class AudioEngine {
    * The incoming deck starts at plan.inStartSec. Equal-power crossfade; smooth blends swap bass at bassSwapAt.
    * Returns the automation id. Nothing starts unless this is called explicitly.
    */
-  async runTransition(from: DeckId, to: DeckId, plan: Pick<TransitionPlan, 'template' | 'durationSec' | 'bassSwapAt' | 'inStartSec'>, startAt?: number, label = 'Transition'): Promise<number> {
+  async runTransition(
+    from: DeckId,
+    to: DeckId,
+    plan: Pick<TransitionPlan, 'template' | 'durationSec' | 'bassSwapAt' | 'inStartSec'> & { fx?: TransitionFx; beatSec?: number | null },
+    startAt?: number,
+    label = 'Transition'
+  ): Promise<number> {
     await this.init();
     const ctx = this.ctx!;
     const A = this.decks[from];
@@ -843,6 +983,7 @@ export class AudioEngine {
     B.gainValue = Math.max(B.gainValue, 0.9);
     B.fader.gain.setValueAtTime(B.gainValue, ctx.currentTime);
     if (!A.gainValue) A.gainValue = 0.9;
+    if (B.previewing) B.pause();
     if (!B.playing) B.play(t0, plan.inStartSec);
     // crossfader: from current position towards `to`
     const x0 = this.crossfader;
@@ -863,17 +1004,19 @@ export class AudioEngine {
       d.xfade.gain.setValueAtTime(d === this.decks.A ? Math.cos((x0 * Math.PI) / 2) : Math.sin((x0 * Math.PI) / 2), ctx.currentTime);
       d.xfade.gain.setValueCurveAtTime(c, t0, dur);
     }
-    // bass swap for smooth blends: incoming bass killed until the swap point
-    if (plan.template === 'smooth_blend') {
+    // bass swap for smooth blends (and bass drop: hard swap at the swap point)
+    if (plan.template === 'smooth_blend' || plan.template === 'bass_drop') {
       const ts = t0 + dur * Math.max(0.1, Math.min(0.9, plan.bassSwapAt));
       B.low.gain.cancelScheduledValues(ctx.currentTime);
       B.low.gain.setValueAtTime(EQ_KILL_DB, ctx.currentTime);
       B.low.gain.setValueAtTime(EQ_KILL_DB, ts);
-      B.low.gain.linearRampToValueAtTime(B.eqDb.low, ts + 0.12);
+      const swap = plan.template === 'bass_drop' ? 0.02 : 0.12;
+      B.low.gain.linearRampToValueAtTime(B.eqDb.low, ts + swap);
       A.low.gain.cancelScheduledValues(ctx.currentTime);
       A.low.gain.setValueAtTime(A.eqDb.low, ts);
-      A.low.gain.linearRampToValueAtTime(EQ_KILL_DB, ts + 0.12);
+      A.low.gain.linearRampToValueAtTime(EQ_KILL_DB, ts + swap);
     }
+    this.scheduleFx(A, B, plan.fx ?? presetFx(plan.template), t0, dur, plan.beatSec ?? null);
     this.automation = { id, kind: 'transition', label, startCtx: t0, endCtx: t1, from, to, template: plan.template };
     // completion: stop outgoing deck, restore its EQ, crossfader now belongs to `to`
     const ms = (t1 - ctx.currentTime) * 1000 + 120;
@@ -882,6 +1025,7 @@ export class AudioEngine {
         if (this.automation?.id !== id) return;
         this.crossfader = x1;
         A.pause();
+        this.resetFx(A, B);
         A.low.gain.cancelScheduledValues(ctx.currentTime);
         A.low.gain.setValueAtTime(A.eqDb.low, ctx.currentTime);
         B.low.gain.cancelScheduledValues(ctx.currentTime);
@@ -893,6 +1037,83 @@ export class AudioEngine {
     );
     this.emit();
     return id;
+  }
+
+  /** Automates filter sweeps, echo-out and brake for a transition from A (outgoing) to B (incoming). */
+  private scheduleFx(A: Deck, B: Deck, fx: TransitionFx, t0: number, dur: number, beatSec: number | null): void {
+    const ctx = this.ctx!;
+    const now = ctx.currentTime;
+    const f = { ...NO_FX, ...fx };
+    if (dur < 0.2) return; // a cut has no room for effects
+    const t1 = t0 + dur;
+    const depth = (v: number) => Math.max(0.05, Math.min(1, v));
+    if (f.outFilter !== 'off') {
+      const fn = A.filterNode;
+      fn.frequency.cancelScheduledValues(now);
+      fn.type = f.outFilter;
+      fn.Q.setValueAtTime(1.1, now);
+      if (f.outFilter === 'highpass') {
+        fn.frequency.setValueAtTime(20, t0);
+        fn.frequency.exponentialRampToValueAtTime(200 + 2800 * depth(f.outFilterAmount), t1);
+      } else {
+        fn.frequency.setValueAtTime(22000, t0);
+        fn.frequency.exponentialRampToValueAtTime(Math.max(180, 22000 * Math.pow(1 - depth(f.outFilterAmount), 2.5)), t1);
+      }
+    }
+    if (f.inFilter !== 'off') {
+      const fn = B.filterNode;
+      fn.frequency.cancelScheduledValues(now);
+      fn.type = f.inFilter;
+      fn.Q.setValueAtTime(1.1, now);
+      if (f.inFilter === 'lowpass') {
+        fn.frequency.setValueAtTime(Math.max(180, 22000 * Math.pow(1 - depth(f.inFilterAmount), 2.5)), now);
+        fn.frequency.setValueAtTime(Math.max(180, 22000 * Math.pow(1 - depth(f.inFilterAmount), 2.5)), t0);
+        fn.frequency.exponentialRampToValueAtTime(22000, t1);
+      } else {
+        fn.frequency.setValueAtTime(200 + 2800 * depth(f.inFilterAmount), now);
+        fn.frequency.setValueAtTime(200 + 2800 * depth(f.inFilterAmount), t0);
+        fn.frequency.exponentialRampToValueAtTime(20, t1);
+      }
+    }
+    if (f.echoOut) {
+      const beat = beatSec && beatSec > 0.2 && beatSec < 1.5 ? beatSec : 0.5;
+      A.echoDelay.delayTime.setValueAtTime(Math.min(3.9, beat * (f.echoBeats || 0.75)), now);
+      A.echoFeedback.gain.setValueAtTime(Math.max(0, Math.min(0.85, f.echoFeedback)), now);
+      const te = t0 + dur * 0.5;
+      A.echoSend.gain.cancelScheduledValues(now);
+      A.echoSend.gain.setValueAtTime(0, te);
+      A.echoSend.gain.linearRampToValueAtTime(0.8, te + dur * 0.25);
+      // Channel closes at the end; the echo tail keeps ringing from the master.
+      A.echoSend.gain.setValueAtTime(0.8, t1 - 0.05);
+      A.echoSend.gain.linearRampToValueAtTime(0, t1 + 0.05);
+    }
+    if (f.brake && A.source) {
+      const len = Math.max(0.3, Math.min(dur, f.brakeSec || 1.2));
+      const tb = t1 - len;
+      const r = A.source.playbackRate;
+      r.cancelScheduledValues(now);
+      r.setValueAtTime(A.rate, tb);
+      r.linearRampToValueAtTime(0.02, t1);
+    }
+  }
+
+  /** Puts filters, echo and playback rate back to the DJ's manual settings after a transition or TAKE OVER. */
+  private resetFx(...decks: Deck[]): void {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    for (const d of decks) {
+      d.filterNode.frequency.cancelScheduledValues(now);
+      d.filterNode.Q.cancelScheduledValues(now);
+      d.echoSend.gain.cancelScheduledValues(now);
+      d.echoSend.gain.setValueAtTime(d.echoSend.gain.value, now);
+      d.echoSend.gain.linearRampToValueAtTime(0, now + 0.05);
+      if (d.source) {
+        d.source.playbackRate.cancelScheduledValues(now);
+        d.source.playbackRate.setValueAtTime(d.rate, now);
+      }
+      this.setFilter(d.id, d.filterValue);
+    }
   }
 
   /** CLEAN EXIT without a next track: low-pass sweep + fader fade over `seconds`, then pause. */
@@ -985,11 +1206,18 @@ export class AudioEngine {
         d.fader.gain.cancelAndHoldAtTime(now);
         d.filterNode.frequency.cancelAndHoldAtTime(now);
       }
+      // Transition effects (filter sweeps, echo, brake) stop; the DJ's own filter settings return.
+      if (a.kind === 'transition') this.resetFx(this.decks.A, this.decks.B);
       // The channel fader of a fading deck stays where it is; record it so manual moves start there.
       for (const d of [this.decks.A, this.decks.B]) d.gainValue = Math.max(0, Math.min(1, d.fader.gain.value));
       this.crossfader = a.kind === 'fade_out' ? x0 : x;
       // Sync manual EQ state to held values (rounded), so later moves are smooth.
       for (const d of [this.decks.A, this.decks.B]) d.eqDb.low = Math.max(EQ_KILL_DB, Math.min(6, d.low.gain.value));
+    }
+    if (this.buildUp) {
+      // A stutter of half a beat is nothing to hold on to: let the track play.
+      this.decks[this.buildUp.deck].exitLoop();
+      this.stopBuildUp();
     }
     for (const id of ['A', 'B'] as DeckId[]) this.holdLoop(id);
     this.automation = null;
@@ -1010,6 +1238,7 @@ export class AudioEngine {
             loading: d.loading,
             error: d.error,
             playing: d.playing,
+            previewing: d.previewing,
             position: d.position(),
             duration: d.duration,
             rate: d.rate,
@@ -1022,7 +1251,7 @@ export class AudioEngine {
             level: d.level(),
             pfl: d.pfl
           }
-        : { id, trackId: null, loaded: false, loading: false, error: null, playing: false, position: 0, duration: 0, rate: 1, cuePoint: 0, loop: null, gain: 1, trim: 0, eq: { low: 0, mid: 0, high: 0 }, filter: 0, level: 0, pfl: false };
+        : { id, trackId: null, loaded: false, loading: false, error: null, playing: false, previewing: false, position: 0, duration: 0, rate: 1, cuePoint: 0, loop: null, gain: 1, trim: 0, eq: { low: 0, mid: 0, high: 0 }, filter: 0, level: 0, pfl: false };
     let cueMeter = 0;
     if (this.ctx && this.cueAnalyser) {
       this.cueAnalyser.getFloatTimeDomainData(this.cueMeterBuf);
@@ -1035,6 +1264,17 @@ export class AudioEngine {
     }
     const p = this.automationProgress();
     let xf = this.crossfader;
+    const decks = { A: deckSnap(this.decks?.A, 'A'), B: deckSnap(this.decks?.B, 'B') };
+    // While automation runs, report where its controls really are, so they move on screen.
+    if (this.automation && this.ctx && this.ctx.currentTime >= this.automation.startCtx) {
+      for (const id of [this.automation.from, this.automation.to]) {
+        const d = this.decks[id];
+        decks[id].eq.low = Math.max(EQ_KILL_DB, Math.min(6, d.low.gain.value));
+        decks[id].gain = Math.max(0, Math.min(1, d.fader.gain.value));
+        const f = d.filterNode.frequency.value;
+        decks[id].filter = d.filterNode.type === 'highpass' ? Math.min(1, Math.pow(Math.max(0, f - 20) / 6000, 1 / 2.2)) : Math.min(0, Math.pow(Math.min(1, f / 20000), 1 / 2.5) - 1);
+      }
+    }
     if (this.automation && this.automation.kind === 'transition' && this.ctx && this.ctx.currentTime >= this.automation.startCtx) {
       const x1 = this.automation.to === 'B' ? 1 : 0;
       xf = this.crossfader + (x1 - this.crossfader) * p;
@@ -1046,9 +1286,10 @@ export class AudioEngine {
       master: this.master,
       muted: this.muted,
       micDuck: this.micDuck,
-      decks: { A: deckSnap(this.decks?.A, 'A'), B: deckSnap(this.decks?.B, 'B') },
+      decks,
       automation: this.automation ? { ...this.automation } : null,
       automationProgress: p,
+      buildUp: this.buildUp?.deck ?? null,
       lastTakeover: this.lastTakeover,
       masterLevel: Math.min(1, masterLevel),
       sinkId: this.sinkId,

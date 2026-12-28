@@ -78,6 +78,10 @@ export async function importRekordboxXml(repo: Repo, xmlPath: string, opts: { ar
     if (key && !manual.includes('key') && tr.keySource !== 'manual') {
       repo.db.prepare("UPDATE tracks SET musical_key = ?, key_source = 'imported', key_confidence = NULL WHERE id = ?").run(key, trackId);
     }
+    const genre = a.Genre?.trim();
+    if (genre && ['unknown', 'estimated'].includes(tr.genreSource)) {
+      repo.db.prepare("UPDATE tracks SET genre = ?, genre_source = 'imported', genre_confidence = NULL, genre_alternative = NULL WHERE id = ?").run(genre, trackId);
+    }
     if (a.Rating && tr.rating === 0) {
       const stars = Math.round(Number(a.Rating) / 51); // rekordbox: 0,51,102,153,204,255
       if (stars > 0) repo.patchTrack(trackId, { rating: stars });

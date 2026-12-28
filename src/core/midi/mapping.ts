@@ -28,6 +28,8 @@ export interface MidiMapping {
   valueMode: ValueMode;
   /** LSB controller number for 14-bit absolute controls. */
   lsbNumber?: number;
+  /** Second controller number for the same movement: the rim of a jog wheel next to its platter. */
+  altNumber?: number;
   invert?: boolean;
   status: MappingStatus;
   deviceName: string;
@@ -121,8 +123,8 @@ export function findMapping(profile: HardwareProfile, msg: ParsedMidi, layer: La
   const key = `${layer}|${addressKey(a)}`;
   const direct = activeMappings(profile).find((m) => bindingKey(m) === key);
   if (direct) return direct;
-  // LSB half of a 14-bit control
-  if (a.kind === 'cc') return activeMappings(profile).find((m) => m.layer === layer && m.valueMode === 'absolute14' && m.address!.channel === a.channel && m.lsbNumber === a.number) ?? null;
+  // The other half of a jog wheel, or the LSB half of a 14-bit control
+  if (a.kind === 'cc') return activeMappings(profile).find((m) => m.layer === layer && m.address!.kind === 'cc' && m.address!.channel === a.channel && (m.altNumber === a.number || (m.valueMode === 'absolute14' && m.lsbNumber === a.number))) ?? null;
   return null;
 }
 
@@ -169,16 +171,22 @@ export function absoluteValue(m: MidiMapping, msg: ParsedMidi, fourteen?: Fourte
 // ------------------------------------------------------------------ soft takeover
 
 /**
- * Soft takeover (pickup): a physical control only takes over once it reaches the software value,
- * so a fader that sits elsewhere never causes a jump in gain.
+ * Soft takeover: a physical control that sits elsewhere than the software value never causes a jump in gain.
+ * Moving towards the value waits until they meet. Moving away takes the value along, in proportion, so the DJ is
+ * never holding a dead fader. `free` means nothing can be heard: then it simply takes over.
  */
 export class SoftTakeover {
   private engaged = new Map<string, { lastApplied: number }>();
   private lastHw = new Map<string, number>();
   constructor(private threshold = 0.04) {}
 
-  /** Returns the value to apply, or null while waiting for pickup. */
-  process(key: string, hw: number, sw: number): number | null {
+  /** Returns the value to apply, or null when nothing should change. */
+  process(key: string, hw: number, sw: number, free = false): number | null {
+    if (free) {
+      this.engaged.set(key, { lastApplied: hw });
+      this.lastHw.set(key, hw);
+      return hw;
+    }
     const e = this.engaged.get(key);
     // Someone else (UI, automation, TAKE OVER hold) moved the value since we last applied it: re-arm pickup.
     if (e && Math.abs(sw - e.lastApplied) > this.threshold) this.engaged.delete(key);
@@ -195,7 +203,12 @@ export class SoftTakeover {
       this.engaged.set(key, { lastApplied: hw });
       return hw;
     }
-    return null;
+    if (prev === undefined || prev === hw) return null;
+    if ((hw - prev) * (sw - prev) > 0) return null;
+    // Same share of the way left to the end stop: both reach it together.
+    const out = hw > prev ? sw + (hw - prev) * ((1 - sw) / (1 - prev)) : sw - (prev - hw) * (sw / prev);
+    if (Math.abs(out - hw) <= this.threshold) this.engaged.set(key, { lastApplied: out });
+    return out;
   }
 
   isEngaged(key: string): boolean {
@@ -250,6 +263,7 @@ export function sanitizeProfile(input: unknown): HardwareProfile {
       address,
       valueMode,
       ...(int(raw.lsbNumber, 0, 127) ? { lsbNumber: raw.lsbNumber } : {}),
+      ...(int(raw.altNumber, 0, 127) ? { altNumber: raw.altNumber } : {}),
       ...(raw.invert === true ? { invert: true } : {}),
       status,
       deviceName: typeof raw.deviceName === 'string' ? raw.deviceName.slice(0, 120) : '',

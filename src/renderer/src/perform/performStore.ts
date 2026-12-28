@@ -1,7 +1,9 @@
 import { create } from 'zustand';
-import type { SetItem, SetVersion, Track, TransitionPlan } from '@shared/types';
+import { syncRate } from '@core/smart/companion';
+import { presetFx, type SetItem, type SetVersion, type Track, type TransitionPlan } from '@shared/types';
 import { engine, type DeckId } from '../audio/engine';
 import { api, errText, useStore } from '../store/store';
+import { autoGain } from './helpers';
 
 // Live performance state. Time-critical audio runs in the engine on the audio clock; this store only
 // decides WHEN to schedule something, never computes audio itself. No model calls are involved.
@@ -35,6 +37,8 @@ interface PerformState {
   targetEnd: number | null; // epoch ms the set should end
   crowd: 'LOVE' | 'KEEP' | 'LOSING' | null;
   showtimeUntil: number | null;
+  /** Deck that was just mixed out and still runs silently. */
+  mixedOut: DeckId | null;
 
   openSet(version: SetVersion, setName: string): Promise<void>;
   closeSet(): Promise<void>;
@@ -44,6 +48,8 @@ interface PerformState {
   loadToDeck(deck: DeckId, trackId: string, fromPlan?: boolean): Promise<boolean>;
   loadNextFromSet(): Promise<void>;
   takeOver(): void;
+  /** True when tempo matching can bring deck `to` to the tempo of deck `from`. */
+  canMatch(from: DeckId, to: DeckId): boolean;
   runPlannedTransition(reason: string, startAt?: number, override?: Partial<TransitionPlan>): Promise<boolean>;
   set<K extends keyof PerformState>(k: K, v: PerformState[K]): void;
 }
@@ -96,11 +102,8 @@ export function matchTempo(from: DeckId, to: DeckId): number | null {
   const tOut = trackOf(s.decks[from].trackId);
   const tIn = trackOf(s.decks[to].trackId);
   if (!tOut?.bpm || !tIn?.bpm || s.decks[to].playing) return null;
-  let target = tOut.bpm * (s.decks[from].playing ? s.decks[from].rate : 1);
-  if (target / tIn.bpm > 1.5) target /= 2;
-  if (tIn.bpm / target > 1.5) target *= 2;
-  const r = target / tIn.bpm;
-  if (r < 0.92 || r > 1.08) return null;
+  const r = syncRate(tOut.bpm * (s.decks[from].playing ? s.decks[from].rate : 1), tIn.bpm);
+  if (r === null) return null;
   engine.setRate(to, r);
   return r;
 }
@@ -120,6 +123,7 @@ export const usePerform = create<PerformState>((set, get) => ({
   targetEnd: null,
   crowd: null,
   showtimeUntil: null,
+  mixedOut: null,
 
   async openSet(version, setName) {
     const prev = get().sessionId;
@@ -183,6 +187,17 @@ export const usePerform = create<PerformState>((set, get) => ({
       st.toast('error', `"${t.title}" is ${t.fileStatus}. Relink it in the Library.`);
       return false;
     }
+    // Never over the track people are dancing to, whatever asked for it: click, drag, LOAD key or a cheat pad.
+    const now = engine.snapshot();
+    const n = deck === 'A' ? 1 : 2;
+    if (now.decks[deck].playing && (deck === get().liveDeck || engine.deckAudible(deck))) {
+      st.toast('warning', `Deck ${n} is on air, so it is locked. Load on deck ${n === 1 ? 2 : 1} instead.`);
+      return false;
+    }
+    if (now.automation && (now.automation.from === deck || now.automation.to === deck)) {
+      st.toast('warning', `Deck ${n} is in a mix. Wait until it is done, or press Take over.`);
+      return false;
+    }
     try {
       await engine.load(deck, trackId);
       const v = get().version;
@@ -197,6 +212,7 @@ export const usePerform = create<PerformState>((set, get) => ({
       const start = prevItem?.transition?.inStartSec ?? item?.startSec ?? t.audioStartSec ?? 0;
       if (start > 0) engine.seek(deck, start);
       engine.decks[deck].cuePoint = start;
+      autoGain(deck);
       return true;
     } catch (e) {
       st.toast('error', errText(e));
@@ -220,6 +236,11 @@ export const usePerform = create<PerformState>((set, get) => ({
       return;
     }
     await get().loadToDeck(other(liveDeck), next.trackId, true);
+  },
+
+  canMatch(from, to) {
+    const s = engine.snapshot();
+    return syncRate((trackOf(s.decks[from].trackId)?.bpm ?? 0) * s.decks[from].rate, trackOf(s.decks[to].trackId)?.bpm) !== null;
   },
 
   takeOver() {
@@ -259,13 +280,15 @@ export const usePerform = create<PerformState>((set, get) => ({
       note: ''
     };
     const plan = { ...base, ...override };
+    // A pad that picks its own transition type also gets that type's effects, not the prepared ones.
+    if (override?.template && !override.fx) plan.fx = presetFx(override.template);
     // bars -> seconds at the outgoing tempo when known
     const tOut = trackOf(snap.decks[from].trackId);
     if (override?.bars && tOut?.bpm) plan.durationSec = (override.bars * 4 * 60) / tOut.bpm / snap.decks[from].rate;
     plan.inStartSec = snap.decks[to].playing ? snap.decks[to].position : (snap.decks[to].position ?? plan.inStartSec);
     const rate = matchTempo(from, to);
     try {
-      await engine.runTransition(from, to, plan, startAt, reason);
+      await engine.runTransition(from, to, { ...plan, beatSec: tOut?.bpm ? 60 / (tOut.bpm * snap.decks[from].rate) : null }, startAt, reason);
       if (rate && Math.abs(rate - 1) > 0.0005) get().logLine(`Tempo matched: deck ${to} at ${((rate - 1) * 100).toFixed(2)} %`, 'info');
       get().logLine(`${reason}: ${plan.template.replace('_', ' ')} ${Math.round(plan.durationSec)} s, deck ${from} → ${to}${inPlan ? '' : ' (outside the plan)'}`, inPlan ? 'action' : 'deviation', {
         type: inPlan ? 'transition' : 'deviation',

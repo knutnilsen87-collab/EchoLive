@@ -76,6 +76,8 @@ export interface EchoLiveApi {
   rescan(folderId: string | null): Promise<void>;
   scanControl(action: 'pause' | 'resume' | 'cancel'): Promise<ScanProgress>;
   scanProgress(): Promise<ScanProgress>;
+  /** The first screen is up, so background work may begin. */
+  uiReady(): Promise<void>;
   analysisProgress(): Promise<AnalysisProgress>;
   analysisControl(action: 'pause' | 'resume'): Promise<AnalysisProgress>;
   reanalyze(ids: string[]): Promise<void>;
@@ -172,7 +174,7 @@ export interface PermissionLogLine {
 export const API_METHODS: Array<keyof EchoLiveApi> = [
   'appInfo', 'getSettings', 'setSettings', 'chooseDataDir', 'chooseFfmpeg', 'openDataDir', 'revealFile', 'windowControl', 'relaunch',
   'listTracks', 'getTrack', 'patchTrack', 'bulkPatch', 'markPlayed', 'addFolderDialog', 'addFilesDialog', 'addPaths', 'addFolderPath', 'listFolders',
-  'updateFolder', 'removeFolder', 'rescan', 'scanControl', 'scanProgress', 'analysisProgress', 'analysisControl', 'reanalyze', 'analysisDetails',
+  'updateFolder', 'removeFolder', 'rescan', 'scanControl', 'scanProgress', 'uiReady', 'analysisProgress', 'analysisControl', 'reanalyze', 'analysisDetails',
   'waveform', 'health', 'duplicates', 'versionGroups', 'importErrors', 'relinkDialog', 'checkFiles', 'loadDemo', 'removeDemo', 'listCues', 'saveCue', 'deleteCue',
   'listPlaylists', 'createPlaylist', 'renamePlaylist', 'deletePlaylist', 'duplicatePlaylist', 'setPlaylistTracks', 'addToPlaylist', 'removeFromPlaylist', 'updateSmartRules',
   'listSets', 'createSet', 'updateSet', 'deleteSet', 'saveSetVersion', 'getSetVersion', 'listSetVersions', 'restoreSetVersion', 'setsUsingProduction', 'approveConnection', 'approvedConnections',

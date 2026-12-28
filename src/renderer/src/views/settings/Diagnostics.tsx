@@ -11,10 +11,10 @@ function Expander({ title, children, defaultOpen = false, testId }: { title: str
   const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="rounded-xl border border-white/[0.06] bg-black/20">
-      <button className="flex w-full items-center gap-2 px-3 py-2 text-left font-display text-[12px] tracking-[0.14em] text-white/90" onClick={() => setOpen(!open)} data-testid={testId}>
+      <button className="flex w-full items-center gap-2 px-3 py-2 text-left font-display text-[15px] tracking-[0.14em] text-white/90" onClick={() => setOpen(!open)} data-testid={testId}>
         {open ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />} {title}
       </button>
-      {open && <div className="space-y-2 border-t border-white/[0.05] p-3 text-[11px]">{children}</div>}
+      {open && <div className="space-y-2 border-t border-white/[0.05] p-3 text-[14px]">{children}</div>}
     </div>
   );
 }
@@ -64,14 +64,14 @@ export function DiagnosticsSection() {
         <Row k="Secure context" v={String(window.isSecureContext)} />
         <Row k="Web MIDI API" v={typeof navigator.requestMIDIAccess === 'function' ? 'available' : 'missing'} />
         <Row k="Last MIDI request" v={midi.lastDiagnostic ? `${midi.lastDiagnostic.result} (${midi.lastDiagnostic.trigger}, user activation ${String(midi.lastDiagnostic.userActivation)})${midi.lastDiagnostic.errorName ? ` — ${midi.lastDiagnostic.errorName}: ${midi.lastDiagnostic.errorMessage}` : ''}` : 'none'} />
-        <p className="text-[10px] text-slate-500">Diagnostic logs stay on this computer ({info?.dataDir}\Logs). Exports are written only where you choose.</p>
+        <p className="text-[13px] text-slate-500">Diagnostic logs stay on this computer ({info?.dataDir}\Logs). Exports are written only where you choose.</p>
       </Card>
 
       <Expander title="PERMISSION LOG" testId="diag-permissions">
         <Btn size="xs" onClick={loadPerm}>
           <RefreshCw className="h-3 w-3" /> RELOAD
         </Btn>
-        <div className="max-h-64 overflow-auto font-mono text-[10px]" data-testid="permission-log">
+        <div className="max-h-64 overflow-auto font-code text-[13px]" data-testid="permission-log">
           {perm
             .slice()
             .reverse()
@@ -91,7 +91,7 @@ export function DiagnosticsSection() {
           <div className="space-y-1" data-testid="hardware-result">
             <div className={hw.pnp.xdjRxDetected ? 'text-emerald-300' : 'text-amber-300'}>{hw.pnp.xdjRxDetected ? 'XDJ-RX detected by Windows' : 'XDJ-RX not detected'}</div>
             {hw.pnp.error && <div className="text-red-300">{hw.pnp.error}</div>}
-            <div className="max-h-56 overflow-auto font-mono text-[10px] text-slate-300">
+            <div className="max-h-56 overflow-auto font-code text-[13px] text-slate-300">
               {hw.pnp.pnpDevices.map((d, i) => (
                 <div key={i}>
                   {d.status} · {d.className} · {d.name}
@@ -112,7 +112,7 @@ export function DiagnosticsSection() {
           <RefreshCw className="h-3 w-3" /> RESCAN
         </Btn>
         {hw.audio && (
-          <div className="max-h-72 space-y-0.5 overflow-auto font-mono text-[10px] text-slate-300">
+          <div className="max-h-72 space-y-0.5 overflow-auto font-code text-[13px] text-slate-300">
             {hw.audio.endpoints.map((e, i) => (
               <div key={i} className={e.state === 'active' ? '' : 'text-slate-500'}>
                 {e.flow} · {e.state} · {e.name} ({e.interfaceName}) {e.channels ? `· ${e.channels} ch ${e.sampleRate} Hz ${e.bitDepth}-bit` : ''}

@@ -150,7 +150,7 @@ export function Waveform({ data, position = 0, duration, height = 56, cues, mark
         }}
       />
       {!data && (
-        <div className="absolute inset-0 flex items-center justify-center text-[9px] font-mono text-slate-500">
+        <div className="absolute inset-0 flex items-center justify-center text-[12px] font-mono text-slate-500">
           {data === undefined ? 'LOADING WAVEFORM…' : (emptyLabel ?? 'WAVEFORM NOT ANALYSED YET')}
         </div>
       )}

@@ -1,6 +1,6 @@
 # Maskinvarestatus – Pioneer XDJ-RX (original)
 
-Sist oppdatert: 2026-12-17 · EchoLive 0.2.0 · gren `feature/echolive-pioneer-v0.2.0`
+Sist oppdatert: 2026-12-26 · EchoLive 0.2.0 · gren `feature/echolive-pioneer-v0.2.0`
 
 Verifikasjonsnivåene holdes atskilt:
 
@@ -52,12 +52,11 @@ USB-gjenkjenning, MIDI-tilgjengelighet og lydgrensesnitt er tre forskjellige tin
 
 ## 3. Ikke fysisk verifisert ennå
 
-- At XDJ-RX faktisk sender MIDI når kontroller beveges. Ingen meldinger er mottatt i automatiske kjøringer, fordi ingen rørte kontrolleren.
-- Hvilken driftsmodus XDJ-RX må stå i for å sende MIDI. Se brukerhåndboka, kapitlet «Operating DJ software by MIDI».
+- At alle kontroller følger mikseren etter rettelsen 2026-12-26. XDJ-RX sender MIDI (32 kontroller lært fysisk 2026-12-22, CC og noter på kanal 1, 2 og 5), men PLAY var lært fra en statusmelding.
 - Hvilke mikserkontroller som sender MIDI og hvilke som bare er maskinvare.
 - At lyd fra EchoLive høres via «Linje (PIONEER XDJ-RX)», og på hvilken mikserkanal.
 - Hodetelefon-isolasjon.
-- Ingen kartlegging er LEARNED eller VERIFIED.
+- Ingen kartlegging er VERIFIED.
 
 ## 4. Kort fysisk testsekvens (ca. 5 minutter)
 

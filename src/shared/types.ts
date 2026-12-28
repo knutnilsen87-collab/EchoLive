@@ -22,6 +22,9 @@ export interface Track {
   artist: string;
   album: string;
   genre: string;
+  genreSource: ValueSource; // 'estimated' = guessed from the sound
+  genreConfidence: number | null;
+  genreAlternative: string | null; // second suggestion for a guessed genre
   comment: string;
   bpm: number | null;
   bpmSource: ValueSource;
@@ -190,7 +193,58 @@ export type SetMode =
 
 export type SetStatus = 'draft' | 'in_progress' | 'rehearsal' | 'show_ready' | 'performed' | 'archived';
 
-export type TransitionTemplate = 'smooth_blend' | 'short_blend' | 'equal_power' | 'cut';
+export type TransitionTemplate = 'smooth_blend' | 'short_blend' | 'equal_power' | 'cut' | 'filter_sweep' | 'echo_out' | 'brake' | 'bass_drop';
+
+export const TRANSITION_TEMPLATES: Array<{ id: TransitionTemplate; label: string; hint: string }> = [
+  { id: 'smooth_blend', label: 'Smooth blend + bass swap', hint: 'Long blend, the bass lines swap at the swap point' },
+  { id: 'short_blend', label: 'Short blend', hint: 'Quick crossfade' },
+  { id: 'equal_power', label: 'Equal-power fade', hint: 'Even crossfade, no EQ moves' },
+  { id: 'filter_sweep', label: 'Filter sweep', hint: 'Outgoing thins out (high-pass), incoming opens up (low-pass)' },
+  { id: 'echo_out', label: 'Echo out', hint: 'Outgoing echoes away and rings out under the new track' },
+  { id: 'bass_drop', label: 'Bass drop swap', hint: 'Incoming plays without bass, then a hard bass swap on the beat' },
+  { id: 'brake', label: 'Vinyl brake', hint: 'Outgoing slows to a stop like a turntable' },
+  { id: 'cut', label: 'Cut', hint: 'Instant switch' }
+];
+
+/** Short text for the effects that are on, e.g. "HPF out · LPF in · echo". */
+export function fxSummary(fx: TransitionFx | undefined, template: TransitionTemplate): string {
+  const f = fx ?? presetFx(template);
+  const parts: string[] = [];
+  if (f.outFilter !== 'off') parts.push(`${f.outFilter === 'highpass' ? 'HPF' : 'LPF'} out`);
+  if (f.inFilter !== 'off') parts.push(`${f.inFilter === 'highpass' ? 'HPF' : 'LPF'} in`);
+  if (f.echoOut) parts.push('echo');
+  if (f.brake) parts.push('brake');
+  return parts.join(' · ');
+}
+
+/** Effects played automatically during a transition. Optional on older plans; missing means all off. */
+export interface TransitionFx {
+  outFilter: 'off' | 'highpass' | 'lowpass'; // outgoing track filters away over the transition
+  outFilterAmount: number; // 0..1 sweep depth
+  inFilter: 'off' | 'lowpass' | 'highpass'; // incoming track starts filtered and opens up
+  inFilterAmount: number; // 0..1
+  echoOut: boolean; // echo on the outgoing track in the last part, tail rings out after it stops
+  echoBeats: number; // delay time in beats (0.5, 0.75, 1)
+  echoFeedback: number; // 0..0.85
+  brake: boolean; // outgoing track slows to a stop at the end (vinyl brake)
+  brakeSec: number; // brake length in seconds
+}
+
+export const NO_FX: TransitionFx = { outFilter: 'off', outFilterAmount: 0.7, inFilter: 'off', inFilterAmount: 0.7, echoOut: false, echoBeats: 0.75, echoFeedback: 0.55, brake: false, brakeSec: 1.2 };
+
+/** Effects each preset turns on. The DJ can change them per transition in the FX panel. */
+export function presetFx(t: TransitionTemplate): TransitionFx {
+  switch (t) {
+    case 'filter_sweep':
+      return { ...NO_FX, outFilter: 'highpass', inFilter: 'lowpass' };
+    case 'echo_out':
+      return { ...NO_FX, echoOut: true };
+    case 'brake':
+      return { ...NO_FX, brake: true };
+    default:
+      return { ...NO_FX };
+  }
+}
 
 export interface TransitionPlan {
   template: TransitionTemplate;
@@ -203,6 +257,7 @@ export interface TransitionPlan {
   locked: boolean;
   showtimeAllowed: boolean;
   note: string;
+  fx?: TransitionFx;
 }
 
 export interface SetItem {

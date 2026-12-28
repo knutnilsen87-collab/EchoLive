@@ -21,10 +21,11 @@ const MODE_LABEL: Record<ValueMode, string> = {
 };
 
 const GROUPS: Array<{ title: string; filter: (a: ActionDef) => boolean }> = [
-  { title: 'FIRST PRIORITY', filter: (a) => a.group !== 'cheat' && a.priority === 1 },
-  { title: 'SECOND PRIORITY', filter: (a) => a.group !== 'cheat' && a.priority === 2 },
-  { title: 'THIRD PRIORITY', filter: (a) => a.group !== 'cheat' && a.priority === 3 },
-  { title: 'CHEAT DECK', filter: (a) => a.group === 'cheat' }
+  { title: 'FIRST PRIORITY', filter: (a) => a.group !== 'cheat' && a.group !== 'mirror' && a.priority === 1 },
+  { title: 'SECOND PRIORITY', filter: (a) => a.group !== 'cheat' && a.group !== 'mirror' && a.priority === 2 },
+  { title: 'THIRD PRIORITY', filter: (a) => a.group !== 'cheat' && a.group !== 'mirror' && a.priority === 3 },
+  { title: 'CHEAT DECK', filter: (a) => a.group === 'cheat' },
+  { title: 'MIRROR ONLY (LIGHTS UP IN PERFORM)', filter: (a) => a.group === 'mirror' }
 ];
 
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
@@ -125,7 +126,7 @@ export function MappingSection() {
   return (
     <div className="space-y-3">
       <Card title="MIDI LEARN" accent="magenta">
-        <ol className="grid gap-1 text-[11px] text-slate-400 sm:grid-cols-3 lg:grid-cols-5">
+        <ol className="grid gap-1 text-[14px] text-slate-400 sm:grid-cols-3 lg:grid-cols-5">
           {['1 · Choose an action', '2 · Press LEARN', '3 · Move the control', '4 · Check and confirm', '5 · TEST and verify'].map((s) => (
             <li key={s} className="rounded-lg bg-white/[0.03] px-2 py-1">
               {s}
@@ -135,7 +136,7 @@ export function MappingSection() {
         <div className="flex flex-wrap items-end gap-2">
           <label className="flex flex-col gap-1">
             <span className="label">ACTION</span>
-            <select className="field min-w-[240px] !text-[12px]" value={action} onChange={(e) => setAction(e.target.value)} data-testid="learn-action">
+            <select className="field min-w-[240px] !text-[15px]" value={action} onChange={(e) => setAction(e.target.value)} data-testid="learn-action">
               {GROUPS.map((g) => (
                 <optgroup key={g.title} label={g.title}>
                   {ACTIONS.filter(g.filter).map((a) => {
@@ -153,7 +154,7 @@ export function MappingSection() {
           </label>
           <label className="flex flex-col gap-1">
             <span className="label">LAYER</span>
-            <select className="field !text-[12px]" value={layer} onChange={(e) => setLayer(e.target.value as Layer)}>
+            <select className="field !text-[15px]" value={layer} onChange={(e) => setLayer(e.target.value as Layer)}>
               <option value="primary">Primary</option>
               <option value="shift">Secondary (while holding the layer control)</option>
             </select>
@@ -168,28 +169,28 @@ export function MappingSection() {
             </Action>
           )}
         </div>
-        {midi.state !== 'connected' && <p className="text-[11px] text-amber-300">Connect MIDI (Controller section) to learn controls.</p>}
+        {midi.state !== 'connected' && <p className="text-[14px] text-amber-300">Connect MIDI (Controller section) to learn controls.</p>}
         {learning && (
           <div className="rounded-xl border border-fuchsia-300/30 bg-fuchsia-400/[0.06] p-3" data-testid="learn-waiting">
-            <div className="font-display tracking-widest text-fuchsia-100">MOVE THE CONTROL FOR “{def.label.toUpperCase()}” NOW</div>
-            <div className="font-mono text-[10px] text-slate-300">
+            <div className="font-display tracking-[0.06em] text-fuchsia-100">MOVE THE CONTROL FOR “{def.label.toUpperCase()}” NOW</div>
+            <div className="font-mono text-[13px] text-slate-300">
               {captured.length ? `${buf.current.length} messages · last ${captured[captured.length - 1].hex}` : 'Waiting for a message… (MIDI actions are paused while learning)'}
             </div>
           </div>
         )}
         {proposal && (
-          <div className="space-y-2 rounded-xl border border-cyan-300/30 bg-cyan-400/[0.05] p-3" data-testid="learn-proposal">
+          <div className="space-y-2 rounded-xl border border-[#C9A66B]/30 bg-[#C9A66B]/[0.05] p-3" data-testid="learn-proposal">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="font-display tracking-widest text-cyan-100">DETECTED: {proposal.description}</span>
+              <span className="font-display tracking-[0.06em] text-[#F3DDA6]">DETECTED: {proposal.description}</span>
               <MapBadge status="DETECTED" />
             </div>
-            <div className="font-mono text-[10px] text-slate-300">
+            <div className="font-mono text-[13px] text-slate-300">
               {proposal.messages} messages · values {proposal.values.join(', ')}
               {proposal.others.length ? ` · also moved: ${proposal.others.join(', ')}` : ''}
             </div>
-            <div className="text-[11px] text-slate-300">{proposal.reason}</div>
+            <div className="text-[14px] text-slate-300">{proposal.reason}</div>
             <div className="flex flex-wrap items-center gap-2">
-              <select className="field !text-[12px]" value={mode} onChange={(e) => setMode(e.target.value as ValueMode)}>
+              <select className="field !text-[15px]" value={mode} onChange={(e) => setMode(e.target.value as ValueMode)}>
                 {VALUE_MODES.map((m) => (
                   <option key={m} value={m}>
                     {MODE_LABEL[m]}
@@ -197,13 +198,13 @@ export function MappingSection() {
                 ))}
               </select>
               {def.shape === 'continuous' && (
-                <label className="flex items-center gap-1 text-[11px]">
+                <label className="flex items-center gap-1 text-[14px]">
                   <input type="checkbox" checked={invert} onChange={(e) => setInvert(e.target.checked)} /> Invert direction
                 </label>
               )}
             </div>
             {controlConflict && (
-              <div className="text-[11px] text-amber-300">
+              <div className="text-[14px] text-amber-300">
                 {cheatBlocked ? 'This control is a DJ control. Cheat Deck actions never replace DJ controls — use the secondary layer or another control.' : `Duplicate: this control is already assigned to ${ACTION_BY_ID.get(controlConflict.existing.action)?.label}.`}
               </div>
             )}
@@ -227,8 +228,8 @@ export function MappingSection() {
       </Card>
 
       <Card title={`MAPPINGS · ${profile.name.toUpperCase()}`}>
-        <p className="text-[11px] text-slate-400">
-          Statuses are per mapping. DOCUMENTED = official Pioneer message list (none available yet), DETECTED = seen from the device, LEARNED = you confirmed it, VERIFIED = you tested it with the controller, UNSUPPORTED = no MIDI in the current mode.
+        <p className="text-[14px] text-slate-400">
+          Statuses are per mapping. DOCUMENTED = official Pioneer message list (none entered yet), DETECTED = seen from the device, LEARNED = you confirmed it, VERIFIED = you tested it with the controller, UNSUPPORTED = no MIDI in the current mode.
         </p>
         {GROUPS.map((g) => (
           <div key={g.title} className="space-y-1">
@@ -237,8 +238,8 @@ export function MappingSection() {
               const ms = profile.mappings.filter((m) => m.action === a.id);
               return (
                 <div key={a.id} className="flex flex-wrap items-center gap-2 rounded-lg bg-white/[0.02] px-2 py-1.5" data-testid={`map-row-${a.id}`}>
-                  <span className="w-48 shrink-0 text-[12px] text-slate-100">{a.label}</span>
-                  {!ms.length && <span className="flex-1 font-mono text-[10px] text-slate-500">not mapped</span>}
+                  <span className="w-48 shrink-0 text-[15px] text-slate-100">{a.label}</span>
+                  {!ms.length && <span className="flex-1 font-mono text-[13px] text-slate-500">not mapped</span>}
                   {!ms.length && (
                     <>
                       <Btn size="xs" onClick={() => setAction(a.id)}>
@@ -251,9 +252,9 @@ export function MappingSection() {
                   )}
                   {ms.map((m) => (
                     <div key={m.id} className="flex flex-1 flex-wrap items-center gap-2">
-                      <span className="font-mono text-[10px] text-slate-300">{m.address ? describeAddress(m.address) : '—'}</span>
-                      {m.layer === 'shift' && <span className="font-mono text-[9px] text-fuchsia-300">SECONDARY</span>}
-                      <span className="font-mono text-[10px] text-slate-500">{m.status === 'UNSUPPORTED' ? '' : MODE_LABEL[m.valueMode]}</span>
+                      <span className="font-mono text-[13px] text-slate-300">{m.address ? describeAddress(m.address) : '—'}</span>
+                      {m.layer === 'shift' && <span className="font-mono text-[12px] text-fuchsia-300">SECONDARY</span>}
+                      <span className="font-mono text-[13px] text-slate-500">{m.status === 'UNSUPPORTED' ? '' : MODE_LABEL[m.valueMode]}</span>
                       <MapBadge status={m.status} />
                       <span className="flex-1" />
                       {m.status !== 'UNSUPPORTED' && (
@@ -292,7 +293,7 @@ export function MappingSection() {
               );
             })}
             {g.title === 'CHEAT DECK' && (
-              <p className="text-[11px] text-slate-400">
+              <p className="text-[14px] text-slate-400">
                 Cheat Deck controls run a function only when its on-screen pad is available in Perform; assigning a button never makes an unavailable function available. TAKE OVER stays on screen and on the T key whatever is assigned. Cheat Deck actions cannot take over a control that is already a DJ control — use the secondary layer.
               </p>
             )}

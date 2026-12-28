@@ -22,39 +22,47 @@ if ($Packaged) {
   exit 0
 }
 
-if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-  throw "Node.js was not found. Install Node.js 22.13 or newer from https://nodejs.org and try again."
+# Node.js is only needed to install, build or develop. An ordinary start goes straight to the app.
+function Assert-Node {
+  if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
+    throw "Node.js was not found. Install Node.js 22.13 or newer from https://nodejs.org and try again."
+  }
+  $nodeVersion = (& node --version).TrimStart('v')
+  if ([version]$nodeVersion -lt [version]'22.13.0') { throw "Node.js $nodeVersion is too old. EchoLive needs 22.13 or newer." }
 }
-$nodeVersion = (& node --version).TrimStart('v')
-if ([version]$nodeVersion -lt [version]'22.13.0') { throw "Node.js $nodeVersion is too old. EchoLive needs 22.13 or newer." }
 
-if (-not (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'node_modules\electron'))) {
+$exe = Join-Path $PSScriptRoot 'node_modules\electron\dist\electron.exe'
+if (-not (Test-Path -LiteralPath $exe)) {
+  Assert-Node
   Write-Step "Installing dependencies (first run)"
   & npm ci
   if ($LASTEXITCODE -ne 0) { throw "npm ci failed ($LASTEXITCODE)" }
+  if (-not (Test-Path -LiteralPath $exe)) { & node (Join-Path $PSScriptRoot 'node_modules\electron\install.js') }
 }
 
 if ($Dev) {
+  Assert-Node
   Write-Step "Starting development server (http://127.0.0.1)"
   & npm run dev
   exit $LASTEXITCODE
 }
 
-$mainOut = Join-Path $PSScriptRoot 'out\main\index.js'
-$needsBuild = -not (Test-Path -LiteralPath $mainOut)
+# index.html is the last file a build writes, so a build that was interrupted is noticed and run again.
+$lastOut = Join-Path $PSScriptRoot 'out\renderer\index.html'
+$needsBuild = -not (Test-Path -LiteralPath $lastOut)
 if (-not $needsBuild) {
-  $built = (Get-Item -LiteralPath $mainOut).LastWriteTimeUtc
+  $built = (Get-Item -LiteralPath $lastOut).LastWriteTimeUtc
   $newer = Get-ChildItem -LiteralPath (Join-Path $PSScriptRoot 'src') -Recurse -File |
     Where-Object { $_.LastWriteTimeUtc -gt $built } | Select-Object -First 1
   if ($newer) { $needsBuild = $true }
 }
 if ($needsBuild) {
-  Write-Step "Building"
-  & npm run build
+  Assert-Node
+  Write-Step "The code has changed. Building once; the next start skips this."
+  & node (Join-Path $PSScriptRoot 'node_modules\electron-vite\bin\electron-vite.js') build
   if ($LASTEXITCODE -ne 0) { throw "Build failed ($LASTEXITCODE)" }
 }
 
 Write-Step "Starting EchoLive"
-$electron = Join-Path $PSScriptRoot 'node_modules\.bin\electron.cmd'
-& $electron $PSScriptRoot
-exit $LASTEXITCODE
+Start-Process -FilePath $exe -ArgumentList "`"$PSScriptRoot`"" -WorkingDirectory $PSScriptRoot
+exit 0

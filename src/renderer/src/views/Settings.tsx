@@ -38,7 +38,7 @@ export function SettingsView() {
             data-testid={`settings-nav-${id}`}
             onClick={() => useHw.getState().set('settingsSection', id)}
             aria-current={section === id}
-            className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[12px] transition-colors ${section === id ? 'bg-cyan-400/[0.12] text-cyan-100 shadow-[inset_2px_0_0_#22d3ee]' : 'text-slate-300 hover:bg-white/[0.04]'}`}
+            className={`flex items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[15px] transition-colors ${section === id ? 'bg-[#C9A66B]/[0.12] text-[#F3DDA6] shadow-[inset_2px_0_0_#C9A66B]' : 'text-slate-300 hover:bg-white/[0.04]'}`}
           >
             <Icon className="h-4 w-4 shrink-0" />
             {label}
@@ -106,10 +106,10 @@ function OverviewSection() {
                 key={d.id}
                 data-testid={`density-${d.id}`}
                 onClick={() => void setDensity(d.id)}
-                className={`rounded-xl border px-3 py-2 text-left ${settings?.density === d.id ? 'border-cyan-300/50 bg-cyan-400/10 text-cyan-100' : 'border-white/10 bg-white/[0.02] text-slate-300 hover:bg-white/[0.05]'}`}
+                className={`rounded-xl border px-3 py-2 text-left ${settings?.density === d.id ? 'border-[#C9A66B]/50 bg-[#C9A66B]/10 text-[#F3DDA6]' : 'border-white/10 bg-white/[0.02] text-slate-300 hover:bg-white/[0.05]'}`}
               >
-                <div className="font-display text-[12px] tracking-widest">{d.label.toUpperCase()}</div>
-                <div className="text-[10px] text-slate-400">{d.hint}</div>
+                <div className="font-display text-[16px]">{d.label}</div>
+                <div className="text-[13px] text-slate-400">{d.hint}</div>
               </button>
             ))}
           </div>
@@ -152,11 +152,11 @@ function FoldersPanel() {
             <div className={`truncate ${f.online ? 'text-white' : 'text-amber-300'}`} title={f.path}>
               {f.path}
             </div>
-            <div className="text-[9px] font-mono text-slate-400">
+            <div className="text-[12px] font-mono text-slate-400">
               {f.trackCount} tracks · {f.online ? 'online' : 'OFFLINE — records kept'} · last scan {f.lastScanAt ? new Date(f.lastScanAt).toLocaleString('en-GB') : 'never'}
             </div>
           </div>
-          <label className="flex items-center gap-1 text-[10px]" title="Watch for new and changed files">
+          <label className="flex items-center gap-1 text-[13px]" title="Watch for new and changed files">
             <input type="checkbox" checked={f.watch} onChange={(e) => void api.updateFolder(f.id, { watch: e.target.checked }).then(refresh)} /> watch
           </label>
           <Btn size="xs" onClick={() => void api.rescan(f.id)}>
@@ -178,7 +178,7 @@ function FoldersPanel() {
       ))}
       {!folders.length && <p className="text-slate-500">No folders yet.</p>}
       {scan && scan.state !== 'idle' && (
-        <div className="flex items-center gap-2 text-[10px] font-mono">
+        <div className="flex items-center gap-2 text-[13px] font-mono">
           <span className="flex-1 truncate">
             {scan.state.toUpperCase()} · {scan.processed}/{scan.discovered} · +{scan.added} new · {scan.updated} updated · {scan.unstable} still being written · {scan.errors} errors
           </span>
@@ -210,10 +210,10 @@ function StoragePanel() {
   const { info, toast, settings } = useStore();
   return (
     <Panel title="STORAGE" className="col-span-12 xl:col-span-6" bodyClass="p-3 space-y-2 text-xs" right={<HardDrive className="w-3.5 h-3.5 text-slate-400" />}>
-      <div className="font-mono text-[10px] text-slate-300 break-all" data-testid="data-dir">
+      <div className="font-mono text-[13px] text-slate-300 break-all" data-testid="data-dir">
         {info?.dataDir}
       </div>
-      <p className="text-[10px] text-slate-400">Database, backups, exports, artwork cache and logs. Music files stay where they are.</p>
+      <p className="text-[13px] text-slate-400">Database, backups, exports, artwork cache and logs. Music files stay where they are.</p>
       <div className="flex gap-1.5 flex-wrap">
         <Btn size="xs" onClick={() => void api.openDataDir()}>
           <FolderOpen className="w-3 h-3" /> OPEN
@@ -231,7 +231,7 @@ function StoragePanel() {
           RESTART APP
         </Btn>
       </div>
-      <label className="flex items-center gap-2 text-[11px]">
+      <label className="flex items-center gap-2 text-[14px]">
         <input
           type="checkbox"
           checked={settings?.watchEnabled ?? true}
@@ -244,7 +244,7 @@ function StoragePanel() {
       </label>
       <div className="flex items-center gap-2">
         <span className="label">OWN PRODUCTIONS FOLDER</span>
-        <span className="font-mono text-[10px] text-slate-300 truncate">{settings?.reasonFolder}</span>
+        <span className="font-mono text-[13px] text-slate-300 truncate">{settings?.reasonFolder}</span>
       </div>
     </Panel>
   );
@@ -255,10 +255,10 @@ function AnalysisPanel() {
   const update = async (p: Parameters<typeof api.setSettings>[0]) => useStore.getState().set('settings', await api.setSettings(p));
   return (
     <Panel title="ANALYSIS" className="col-span-12 xl:col-span-6" bodyClass="p-3 space-y-2 text-xs" right={<Database className="w-3.5 h-3.5 text-slate-400" />}>
-      <p className="text-[10px] text-slate-400">BPM, key, loudness, beats and waveform are measured from the audio on this computer. Values you enter by hand always win.</p>
+      <p className="text-[13px] text-slate-400">BPM, key, loudness, beats and waveform are measured from the audio on this computer. Values you enter by hand always win.</p>
       <div className="flex items-center gap-2">
         <span className="label w-28">FFMPEG</span>
-        <span className={`font-mono text-[10px] ${settings?.ffmpegAvailable ? 'text-emerald-300' : 'text-amber-300'}`}>{settings?.ffmpegAvailable ? 'found' : 'not found — WAV/AIFF only'}</span>
+        <span className={`font-mono text-[13px] ${settings?.ffmpegAvailable ? 'text-emerald-300' : 'text-amber-300'}`}>{settings?.ffmpegAvailable ? 'found' : 'not found — WAV/AIFF only'}</span>
         <Btn size="xs" onClick={() => void api.chooseFfmpeg().then((s) => useStore.getState().set('settings', s))}>
           LOCATE…
         </Btn>
@@ -271,7 +271,7 @@ function AnalysisPanel() {
           ))}
         </select>
       </div>
-      <div className="flex items-center gap-2 text-[10px] font-mono">
+      <div className="flex items-center gap-2 text-[13px] font-mono">
         <span className="flex-1">
           {analysis ? `${analysis.done} done · ${analysis.queued} queued · ${analysis.running} running · ${analysis.failed} failed${analysis.paused ? ' · PAUSED' : ''}` : ''}
         </span>
@@ -322,7 +322,7 @@ function BackupPanel() {
     >
       <div className="max-h-36 overflow-auto space-y-1">
         {list.map((b) => (
-          <div key={b.file} className="flex items-center gap-2 text-[10px]">
+          <div key={b.file} className="flex items-center gap-2 text-[13px]">
             <span className="flex-1 truncate font-mono">{b.name}</span>
             <span className="text-slate-500">{fmtBytes(b.sizeBytes)}</span>
             <Btn
@@ -392,9 +392,9 @@ function HealthPanel() {
           ))}
         </div>
       )}
-      <p className="text-[10px] text-slate-400">Missing or offline files are never deleted from the library. Relink them from Track DNA.</p>
+      <p className="text-[13px] text-slate-400">Missing or offline files are never deleted from the library. Relink them from Track DNA.</p>
       {errors.length > 0 && (
-        <div className="max-h-24 overflow-auto font-mono text-[9px] text-red-300 space-y-0.5">
+        <div className="max-h-24 overflow-auto font-mono text-[12px] text-red-300 space-y-0.5">
           {errors.slice(0, 50).map((e, i) => (
             <div key={i} className="truncate" title={e.path}>
               {e.message} — {e.path}
@@ -414,7 +414,7 @@ function InterchangePanel() {
   }, []);
   return (
     <Panel title="IMPORT / EXPORT" className="col-span-12 xl:col-span-6" bodyClass="p-3 space-y-2 text-xs">
-      <p className="text-[10px] text-slate-400">rekordbox exchange uses a separate XML file. EchoLive never writes to rekordbox’s own database. Export sets from Prepare.</p>
+      <p className="text-[13px] text-slate-400">rekordbox exchange uses a separate XML file. EchoLive never writes to rekordbox’s own database. Export sets from Prepare.</p>
       <div className="flex gap-1.5 flex-wrap">
         <Btn
           size="xs"
@@ -445,7 +445,7 @@ function InterchangePanel() {
           IMPORT ECHOLIVE SET…
         </Btn>
       </div>
-      <div className="max-h-24 overflow-auto font-mono text-[9px] text-slate-400 space-y-0.5">
+      <div className="max-h-24 overflow-auto font-mono text-[12px] text-slate-400 space-y-0.5">
         {hist.map((h, i) => (
           <div key={i} className="truncate">
             {new Date(h.createdAt).toLocaleString('en-GB')} · {h.kind} · {h.path}
@@ -459,7 +459,7 @@ function InterchangePanel() {
 function AboutPanel() {
   const info = useStore((s) => s.info);
   return (
-    <Panel title="ABOUT" className="col-span-12" bodyClass="p-3 text-[10px] font-mono text-slate-400 space-y-0.5">
+    <Panel title="ABOUT" className="col-span-12" bodyClass="p-3 text-[13px] font-mono text-slate-400 space-y-0.5">
       <div>
         EchoLive {info?.version} · Electron {info?.electron} · Chromium {info?.chrome} · Node {info?.node} · {info?.platform} · {info?.isPackaged ? 'installed build' : 'development build'}
       </div>

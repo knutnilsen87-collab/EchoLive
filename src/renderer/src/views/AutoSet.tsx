@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import { Ban, Lock, Play, RefreshCw, Replace, Save, Sparkles, Star, Unlock, X } from 'lucide-react';
-import type { GenerateResult, SetItem, SetMode, SetParams, Track, TransitionTemplate } from '@shared/types';
+import { TRANSITION_TEMPLATES, type GenerateResult, type SetItem, type SetMode, type SetParams, type Track, type TransitionTemplate } from '@shared/types';
 import { api, errText, useStore } from '../store/store';
 import { preview } from '../audio/preview';
-import { Btn, fmtBpm, fmtTime, Panel } from '../components/ui';
+import { Btn, fmtBpm, fmtTime, KeyBadge, Panel } from '../components/ui';
 import { searchTracks } from '../App';
 
 export const MODES: Array<{ id: SetMode; label: string; hint: string }> = [
@@ -18,12 +18,7 @@ export const MODES: Array<{ id: SetMode; label: string; hint: string }> = [
   { id: 'same_vibe', label: 'Same vibe', hint: 'Close to a seed track' }
 ];
 
-const TEMPLATES: Array<{ id: TransitionTemplate; label: string }> = [
-  { id: 'smooth_blend', label: 'Smooth blend + bass swap' },
-  { id: 'short_blend', label: 'Short blend' },
-  { id: 'equal_power', label: 'Equal-power fade' },
-  { id: 'cut', label: 'Cut' }
-];
+const TEMPLATES: Array<{ id: TransitionTemplate; label: string }> = TRANSITION_TEMPLATES;
 
 export function AutoSetView() {
   const { tracks, byId, params, setParams, playlists, folders, toast, setView } = useStore();
@@ -98,19 +93,19 @@ export function AutoSetView() {
   const usable = tracks.filter((t) => t.fileStatus === 'ok' && t.playable);
 
   return (
-    <div className="h-full grid grid-cols-12 gap-2 p-2 min-h-0">
+    <div className="h-full grid grid-cols-12 gap-3 p-3 min-h-0">
       <Panel title="AUTOSET GENERATOR" className="col-span-12 lg:col-span-5 min-h-0" bodyClass="overflow-auto p-3 space-y-3">
-        <div className="grid grid-cols-3 gap-1.5">
+        <div className="grid grid-cols-3 gap-2">
           {MODES.map((m) => (
             <button
               key={m.id}
               data-testid={`mode-${m.id}`}
               onClick={() => setParams({ mode: m.id })}
               title={m.hint}
-              className={`glass-btn-3d glass-btn-sm rounded-lg px-2 py-1.5 text-left ${params.mode === m.id ? 'glass-cat-autopilot is-pressed' : ''}`}
+              className={`glass-btn-3d glass-btn-sm rounded-xl px-3 py-2.5 text-left ${params.mode === m.id ? 'glass-cat-autopilot is-pressed' : ''}`}
             >
-              <div className="text-[10px] font-display tracking-wider text-white">{m.label.toUpperCase()}</div>
-              <div className="text-[8px] text-slate-400 truncate">{m.hint}</div>
+              <div className="text-[15px] font-display tracking-[0.03em] text-white">{m.label.toUpperCase()}</div>
+              <div className={`text-[13px] truncate ${params.mode === m.id ? 'text-[#EADBB8]' : 'text-slate-300'}`}>{m.hint}</div>
             </button>
           ))}
         </div>
@@ -185,7 +180,7 @@ export function AutoSetView() {
             </Field>
           ))}
         </div>
-        <p className="text-[9px] text-slate-500">Energy is a measured estimate (loudness + onset density). Tracks without analysis use tempo as a weaker hint, and the result says so.</p>
+        <p className="text-[12px] text-slate-500">Energy is a measured estimate (loudness + onset density). Tracks without analysis use tempo as a weaker hint, and the result says so.</p>
 
         <div className="space-y-2">
           <TrackPicker label="MANDATORY" ids={params.mandatoryIds} onChange={(ids) => setParams({ mandatoryIds: ids })} tracks={usable} cat="safety" />
@@ -200,11 +195,11 @@ export function AutoSetView() {
         </div>
 
         <div className="flex gap-2">
-          <Btn testId="generate" size="md" cat="autopilot" className="flex-1" disabled={busy || !usable.length} onClick={() => void generate(Math.floor(Math.random() * 1e6), false)}>
+          <Btn testId="generate" size="md" cat="primary" className="flex-1" disabled={busy || !usable.length} onClick={() => void generate(Math.floor(Math.random() * 1e6), false)}>
             <Sparkles className="w-4 h-4" /> {busy ? 'GENERATING…' : 'GENERATE 3 ALTERNATIVES'}
           </Btn>
         </div>
-        {!usable.length && <p className="text-[10px] text-amber-300">Add music first — there are no playable tracks.</p>}
+        {!usable.length && <p className="text-[13px] text-amber-300">Add music first — there are no playable tracks.</p>}
       </Panel>
 
       <Panel
@@ -230,29 +225,29 @@ export function AutoSetView() {
                     setAlt(i);
                     setItems(a.items);
                   }}
-                  className={`glass-btn-3d glass-btn-sm rounded-lg p-2 text-left ${alt === i ? 'glass-cat-autopilot is-pressed' : ''}`}
+                  className={`glass-btn-3d glass-btn-sm rounded-xl px-3 py-2.5 text-left ${alt === i ? 'glass-cat-autopilot is-pressed' : ''}`}
                 >
-                  <div className="text-[10px] font-display tracking-wider text-white">{a.name.toUpperCase()}</div>
-                  <div className="text-[9px] font-mono text-slate-300">
+                  <div className="text-[15px] font-display tracking-[0.03em] text-white">{a.name.toUpperCase()}</div>
+                  <div className="text-[14px] font-mono font-medium text-white/90">
                     {a.items.length} tracks · {fmtTime(a.estimatedSec)}
                   </div>
-                  <div className="text-[8px] text-slate-400 line-clamp-2">{a.summary}</div>
+                  <div className="text-[13px] text-slate-300 line-clamp-2">{a.summary}</div>
                 </button>
               ))}
             </div>
             {[...result.warnings, ...(chosen?.warnings ?? [])].map((w, i) => (
-              <div key={i} className="text-[10px] text-amber-300">
+              <div key={i} className="text-[13px] text-amber-300">
                 ⚠ {w}
               </div>
             ))}
             {result.limitations.map((w, i) => (
-              <div key={i} className="text-[10px] text-slate-400">
+              <div key={i} className="text-[13px] text-slate-300">
                 ⓘ {w}
               </div>
             ))}
           </div>
         )}
-        <div className="flex-1 min-h-0 overflow-auto p-2 space-y-1" data-testid="setlist">
+        <div className="flex-1 min-h-0 overflow-auto p-2 space-y-1.5" data-testid="setlist">
           {items?.map((it, i) => (
             <SetRow
               key={it.uid}
@@ -276,7 +271,7 @@ export function AutoSetView() {
         </div>
         {items && (
           <div className="p-2 border-t border-white/[0.05] flex items-center gap-2">
-            <span className="text-[10px] font-mono text-slate-300" data-testid="set-duration">
+            <span className="text-[13px] font-mono text-slate-300" data-testid="set-duration">
               {items.length} TRACKS · {fmtTime(estimated)} / TARGET {fmtTime(params.targetMinutes * 60)}
             </span>
             <input className="field flex-1" value={name} onChange={(e) => setName(e.target.value)} aria-label="Set name" data-testid="set-name" />
@@ -291,7 +286,7 @@ export function AutoSetView() {
         <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center" onMouseDown={(e) => e.target === e.currentTarget && setReplaceFor(null)}>
           <div className="glass-panel rounded-2xl p-4 w-[520px] space-y-2">
             <div className="flex justify-between">
-              <span className="font-display tracking-widest text-sm">REPLACE #{replaceFor.index + 1}</span>
+              <span className="font-display tracking-[0.06em] text-sm">REPLACE #{replaceFor.index + 1}</span>
               <button onClick={() => setReplaceFor(null)} aria-label="Close">
                 <X className="w-4 h-4" />
               </button>
@@ -308,7 +303,7 @@ export function AutoSetView() {
                   className="w-full text-left rounded-lg px-2 py-1.5 bg-white/[0.04] hover:bg-white/10"
                 >
                   <div className="text-xs text-white">{t?.title}</div>
-                  <div className="text-[10px] text-slate-400">
+                  <div className="text-[13px] text-slate-400">
                     {fmtBpm(t)} · {t?.key ?? '—'} · {o.reason}
                   </div>
                 </button>
@@ -324,7 +319,7 @@ export function AutoSetView() {
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <label className="block space-y-0.5">
+    <label className="block space-y-1">
       <span className="label">{label}</span>
       {children}
     </label>
@@ -333,38 +328,38 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 
 function SetRow({ i, it, t, onToggleLock, onToggleMandatory, onExclude, onReplace }: { i: number; it: SetItem; t: Track | undefined; onToggleLock: () => void; onToggleMandatory: () => void; onExclude: () => void; onReplace: () => void }) {
   return (
-    <div className={`rounded-xl border px-2 py-1.5 ${it.locked ? 'border-[#D8B56A]/50 bg-[#D8B56A]/10' : 'border-white/5 bg-white/[0.03]'}`} data-testid="set-row">
-      <div className="flex items-center gap-2">
-        <span className="font-mono text-[10px] text-slate-500 w-5">{i + 1}</span>
-        <button onClick={() => void preview.play(it.trackId)} aria-label="Preview" className="text-[#0EA5E9]">
-          <Play className="w-3.5 h-3.5" />
+    <div className={`group rounded-xl border px-3 py-2 transition-colors ${it.locked ? 'border-[#C9A66B]/60 bg-[#C9A66B]/[0.12]' : i % 2 ? 'border-white/[0.08] bg-white/[0.055] hover:bg-white/[0.08]' : 'border-white/[0.08] bg-white/[0.025] hover:bg-white/[0.06]'}`} data-testid="set-row">
+      <div className="flex items-center gap-3">
+        <span className="font-mono text-[14px] font-medium text-slate-300 w-6 text-right">{i + 1}</span>
+        <button onClick={() => void preview.play(it.trackId)} aria-label="Preview" className="w-7 h-7 rounded-full flex items-center justify-center text-slate-200 bg-white/[0.06] hover:bg-[#f5f1e8] hover:text-[#0a0b0e] transition-colors">
+          <Play className="w-3.5 h-3.5 fill-current ml-px" />
         </button>
         <div className="flex-1 min-w-0">
-          <div className="text-[11px] text-white truncate">
-            {t?.title ?? 'Missing track'} <span className="text-slate-400">· {t?.artist}</span>
+          <div className="text-[16px] font-medium text-white truncate">
+            {t?.title ?? 'Missing track'} <span className="font-normal text-slate-300">· {t?.artist}</span>
           </div>
-          <div className="text-[9px] text-slate-400 truncate" title={it.explanation}>
+          <div className="text-[13px] text-slate-300 truncate" title={it.explanation}>
             {it.explanation}
           </div>
         </div>
-        <span className="text-[10px] font-mono text-slate-300 w-12 text-right">{fmtBpm(t)}</span>
-        <span className="text-[10px] font-mono text-slate-300 w-7">{t?.key ?? '—'}</span>
-        <span className="text-[10px] font-mono text-slate-400 w-10 text-right">{fmtTime((it.endSec ?? (t?.audioEndSec || t?.durationSec || 0)) - it.startSec)}</span>
-        <button onClick={onToggleLock} title={it.locked ? 'Unlock position' : 'Lock in this position'} data-testid={`lock-${i}`} className={it.locked ? 'text-[#D8B56A]' : 'text-slate-500 hover:text-white'}>
+        <span className={`text-[15px] font-mono font-medium w-14 text-right ${t?.bpm ? 'text-amber-300' : 'text-slate-500'}`}>{fmtBpm(t)}</span>
+        <KeyBadge k={t?.key} />
+        <span className="text-[14px] font-mono text-slate-200 w-11 text-right">{fmtTime((it.endSec ?? (t?.audioEndSec || t?.durationSec || 0)) - it.startSec)}</span>
+        <button onClick={onToggleLock} title={it.locked ? 'Unlock position' : 'Lock in this position'} data-testid={`lock-${i}`} className={it.locked ? 'text-[#C9A66B]' : 'text-slate-400 hover:text-white'}>
           {it.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
         </button>
-        <button onClick={onToggleMandatory} title="Mandatory" className={it.mandatory ? 'text-emerald-300' : 'text-slate-500 hover:text-white'}>
+        <button onClick={onToggleMandatory} title="Mandatory" className={it.mandatory ? 'text-emerald-300' : 'text-slate-400 hover:text-white'}>
           <Star className="w-3.5 h-3.5" />
         </button>
-        <button onClick={onReplace} title="Suggest replacements" className="text-slate-500 hover:text-white">
+        <button onClick={onReplace} title="Suggest replacements" className="text-slate-400 hover:text-white">
           <Replace className="w-3.5 h-3.5" />
         </button>
-        <button onClick={onExclude} title="Exclude from future sets in this session" className="text-slate-500 hover:text-red-300">
+        <button onClick={onExclude} title="Exclude from future sets in this session" className="text-slate-400 hover:text-red-300">
           <Ban className="w-3.5 h-3.5" />
         </button>
       </div>
       {it.transition && (
-        <div className="text-[8px] font-mono text-slate-500 pl-7 mt-0.5">
+        <div className="text-[12px] font-mono text-[#C9A66B]/90 pl-[76px] mt-1">
           ↓ {it.transition.template.replace('_', ' ')} · {it.transition.bars ? `${it.transition.bars} bars` : ''} {Math.round(it.transition.durationSec)} s
         </div>
       )}
@@ -381,7 +376,7 @@ export function TrackPicker({ label, ids, onChange, tracks, single = false, cat 
       <span className="label">{label}</span>
       <div className="flex flex-wrap gap-1">
         {ids.map((id) => (
-          <span key={id} className={`text-[10px] px-1.5 py-0.5 rounded-full border ${cat === 'show' ? 'border-pink-400/40 bg-pink-500/10' : 'border-emerald-400/40 bg-emerald-500/10'} flex items-center gap-1`}>
+          <span key={id} className={`text-[13px] px-1.5 py-0.5 rounded-full border ${cat === 'show' ? 'border-pink-400/40 bg-pink-500/10' : 'border-emerald-400/40 bg-emerald-500/10'} flex items-center gap-1`}>
             {byId.get(id)?.title ?? 'Unknown'}
             <button onClick={() => onChange(ids.filter((x) => x !== id))} aria-label="Remove">
               ×
@@ -401,7 +396,7 @@ export function TrackPicker({ label, ids, onChange, tracks, single = false, cat 
                     onChange(single ? [t.id] : [...new Set([...ids, t.id])]);
                     setQ('');
                   }}
-                  className="w-full text-left px-2 py-1 rounded hover:bg-white/10 text-[11px]"
+                  className="w-full text-left px-2 py-1 rounded hover:bg-white/10 text-[14px]"
                 >
                   {t.title} <span className="text-slate-400">· {fmtBpm(t)} · {t.key ?? '—'}</span>
                 </button>

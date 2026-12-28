@@ -49,12 +49,12 @@ export function ControllerStatusCard({ compact = false }: { compact?: boolean })
   const go = (s: Parameters<typeof hw.set<'settingsSection'>>[1]) => hw.set('settingsSection', s);
   return (
     <section className="glass-panel relative overflow-hidden rounded-2xl p-5" data-testid="controller-card">
-      <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-cyan-400/10 blur-3xl" />
+      <div className="pointer-events-none absolute -right-16 -top-16 h-48 w-48 rounded-full bg-[#C9A66B]/10 blur-3xl" />
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="label">CONTROLLER</div>
-          <div className="font-display text-2xl tracking-[0.12em] text-white">PIONEER XDJ-RX</div>
-          <div className="font-mono text-[10px] text-slate-400">Original XDJ-RX · profile “{hw.profile.name}”</div>
+          <div className="font-display text-[28px] tracking-tight text-white">Pioneer XDJ-RX</div>
+          <div className="font-mono text-[13px] text-slate-400">Original XDJ-RX · profile “{hw.profile.name}”</div>
         </div>
         <div className="flex flex-wrap gap-2">
           {f.midiState !== 'connected' ? (
@@ -83,14 +83,14 @@ export function ControllerStatusCard({ compact = false }: { compact?: boolean })
       </div>
       <ul className={`mt-4 grid gap-2 ${compact ? 'grid-cols-1' : 'sm:grid-cols-2'}`}>
         {lines.map((l) => (
-          <li key={l.text} className="flex items-center gap-2.5 rounded-xl border border-white/[0.06] bg-black/25 px-3 py-2 text-[12px]">
+          <li key={l.text} className="flex items-center gap-2.5 rounded-xl border border-white/[0.06] bg-black/25 px-3 py-2 text-[15px]">
             <span className={`h-2 w-2 shrink-0 rounded-full ${dot(l.ok)}`} />
             <span className="text-slate-100">{l.text}</span>
           </li>
         ))}
       </ul>
       {hw.lastAction && Date.now() - hw.lastAction.t < 60_000 && (
-        <div className="mt-3 font-mono text-[10px] text-cyan-200">Last controller action: {hw.lastAction.label}</div>
+        <div className="mt-3 font-mono text-[13px] text-[#E9CD8C]">Last controller action: {hw.lastAction.label}</div>
       )}
     </section>
   );
@@ -120,31 +120,31 @@ export function ControllerSection() {
           <Row k="Backend" v="Web MIDI (Chromium), listen-only" />
           <Row k="Listening to" v={midi.listenAll ? 'all inputs' : 'XDJ-RX inputs only'} />
           <Row k="Messages" v={`${midi.messageCount} received · ${midi.realtimeDropped} clock/real-time ignored`} />
-          <label className="flex items-center gap-2 text-[11px] text-slate-300">
+          <label className="flex items-center gap-2 text-[14px] text-slate-300">
             <input type="checkbox" checked={midi.listenAll} onChange={(e) => midi.setListenAll(e.target.checked)} /> Monitor every MIDI input (virtual ports can be very busy)
           </label>
           {midi.error && (
-            <div className="rounded-xl border border-red-400/30 bg-red-500/10 p-3 font-mono text-[11px] text-red-200" data-testid="midi-error">
+            <div className="rounded-xl border border-red-400/30 bg-red-500/10 p-3 font-mono text-[14px] text-red-200" data-testid="midi-error">
               {midi.error.name}: {midi.error.message}
             </div>
           )}
-          <p className="text-[11px] text-slate-400">Listen-only: EchoLive never sends MIDI or SysEx to the controller.</p>
+          <p className="text-[14px] text-slate-400">Listen-only: EchoLive never sends MIDI or SysEx to the controller.</p>
         </Card>
         <Card title="MIDI DEVICES">
           <div className="space-y-1" data-testid="midi-ports">
             {ports.map((p) => (
-              <div key={`${p.kind}-${p.id}`} className={`flex items-center gap-2 rounded-lg px-2 py-1.5 ${p.isController ? 'bg-cyan-400/[0.07]' : 'bg-white/[0.02]'}`}>
-                <Cable className={`h-3.5 w-3.5 ${p.isController ? 'text-cyan-300' : 'text-slate-500'}`} />
+              <div key={`${p.kind}-${p.id}`} className={`flex items-center gap-2 rounded-lg px-2 py-1.5 ${p.isController ? 'bg-[#C9A66B]/[0.07]' : 'bg-white/[0.02]'}`}>
+                <Cable className={`h-3.5 w-3.5 ${p.isController ? 'text-[#C9A66B]' : 'text-slate-500'}`} />
                 <span className="flex-1 truncate">{p.name}</span>
-                <span className="font-mono text-[10px] text-slate-400">{p.kind === 'input' ? 'IN' : 'OUT'}</span>
-                <span className={`font-mono text-[10px] ${p.state === 'connected' ? 'text-emerald-300' : 'text-amber-300'}`}>{p.state}</span>
-                {p.listening && <span className="font-mono text-[10px] text-cyan-300">LISTENING</span>}
+                <span className="font-mono text-[13px] text-slate-400">{p.kind === 'input' ? 'IN' : 'OUT'}</span>
+                <span className={`font-mono text-[13px] ${p.state === 'connected' ? 'text-emerald-300' : 'text-amber-300'}`}>{p.state}</span>
+                {p.listening && <span className="font-mono text-[13px] text-[#C9A66B]">LISTENING</span>}
               </div>
             ))}
             {!ports.length && <p className="text-slate-500">{midi.state === 'connected' ? 'No MIDI ports.' : 'Connect MIDI to list ports.'}</p>}
           </div>
           {events.length > 0 && (
-            <div className="space-y-0.5 border-t border-white/5 pt-2 font-mono text-[10px] text-slate-400">
+            <div className="space-y-0.5 border-t border-white/5 pt-2 font-mono text-[13px] text-slate-400">
               <div className="label">DEVICE CHANGES</div>
               {events.map((e, i) => (
                 <div key={i}>
@@ -250,12 +250,12 @@ export function MidiMonitor() {
             </option>
           ))}
         </select>
-        <span className="self-center font-mono text-[10px] text-slate-500">
+        <span className="self-center font-mono text-[13px] text-slate-500">
           showing {rows.length} of {midi.monitor.size} kept (max {midi.monitor.capacity})
         </span>
       </div>
       <div className="max-h-72 overflow-auto rounded-xl bg-black/40" data-testid="midi-monitor">
-        <table className="w-full font-mono text-[10px]">
+        <table className="w-full font-code text-[13px]">
           <thead className="sticky top-0 bg-[#0A0E15] text-left text-slate-400">
             <tr>
               {['TIME', 'DEVICE', 'PORT', 'CH', 'TYPE', 'NO.', 'VAL', 'RAW', 'MAPPED ACTION'].map((h) => (
@@ -276,7 +276,7 @@ export function MidiMonitor() {
                 <td className="px-2">{e.msg.number ?? ''}</td>
                 <td className="px-2">{e.msg.value ?? ''}</td>
                 <td className="px-2 text-slate-400">{e.msg.hex}</td>
-                <td className={`px-2 ${e.mapped ? 'text-cyan-200' : 'text-slate-600'}`}>{e.mapped ?? '—'}</td>
+                <td className={`px-2 ${e.mapped ? 'text-[#E9CD8C]' : 'text-slate-600'}`}>{e.mapped ?? '—'}</td>
               </tr>
             ))}
           </tbody>

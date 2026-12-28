@@ -131,7 +131,23 @@ describe('soft takeover', () => {
   it('re-arms when something else changed the value', () => {
     const s = new SoftTakeover(0.04);
     expect(s.process('x', 0.5, 0.5)).toBe(0.5);
-    expect(s.process('x', 0.52, 0.2)).toBeNull(); // UI moved it to 0.2
+    expect(s.process('x', 0.4, 0.2)).toBeNull(); // UI moved it to 0.2: wait until they meet
+    expect(s.process('x', 0.19, 0.2)).toBe(0.19);
+  });
+  it('takes the value along when the control moves away from it, without a jump', () => {
+    const s = new SoftTakeover(0.04);
+    expect(s.process('x', 0.5, 1)).toBeNull(); // first message: position known, sound unchanged
+    const v = s.process('x', 0.45, 1)!;
+    expect(v).toBeCloseTo(0.9);
+    let sw = v;
+    for (const hw of [0.3, 0.15, 0.03, 0]) sw = s.process('x', hw, sw) ?? sw;
+    expect(sw).toBe(0); // both reach the end stop
+    expect(s.isEngaged('x')).toBe(true);
+  });
+  it('takes over at once when nothing can be heard', () => {
+    const s = new SoftTakeover(0.04);
+    expect(s.process('x', 0.1, 0.8, true)).toBe(0.1);
+    expect(s.process('x', 0.2, 0.1)).toBe(0.2);
   });
 });
 
@@ -152,6 +168,13 @@ describe('MIDI Learn classification', () => {
     expect(p?.address).toEqual({ kind: 'cc', channel: 1, number: 34 });
     expect(p?.others).toContain('Note 54 · ch 1');
   });
+  it('does not take a status message for a button', () => {
+    expect(classifyLearn([cc(1, 100, 0)], 'button')).toBeNull();
+    expect(classifyLearn([cc(1, 100, 127), cc(1, 100, 0), cc(1, 100, 127), noteOn(1, 0), noteOff(1, 0)], 'button')?.address).toEqual({ kind: 'note', channel: 1, number: 0 });
+  });
+  it('never takes platter and rim of a jog wheel for a 14-bit position', () => {
+    expect(classifyLearn([65, 70, 90].flatMap((v) => [cc(2, 16, v), cc(2, 48, v)]), 'relative')).toMatchObject({ valueMode: 'relative-64' });
+  });
   it('returns null when nothing usable arrived', () => {
     expect(classifyLearn([parseMidi([0xf8])], 'button')).toBeNull();
   });
@@ -169,6 +192,7 @@ function fakeTarget(over: Partial<RouterSnapshot> = {}) {
     snapshot: () => state,
     togglePlay: (d) => calls.push(`play ${d}`),
     cue: (d) => calls.push(`cue ${d}`),
+    cueRelease: (d) => calls.push(`cue up ${d}`),
     setDeckGain: (d, v) => ((state.decks[d].gain = v), calls.push(`gain ${d} ${v.toFixed(2)}`)),
     setCrossfader: (x) => ((state.crossfader = x), calls.push(`xf ${x.toFixed(2)}`)),
     setEq: (d, b, db) => ((state.decks[d].eq[b] = db), calls.push(`eq ${d} ${b} ${db.toFixed(1)}`)),
@@ -187,6 +211,8 @@ function fakeTarget(over: Partial<RouterSnapshot> = {}) {
     setBrowseIndex: (i) => (browse = i),
     sync: () => true,
     hotCue: (d, n) => calls.push(`hot ${d} ${n}`),
+    setPadMode: (d, mode) => calls.push(`padmode ${d} ${mode}`),
+    beatLoop: (d, beats) => (calls.push(`beatloop ${d} ${beats}`), null),
     cheat: (id) => cheatState[id] ?? { ok: false, reason: 'not available' },
     notify: (k, text) => calls.push(`notify ${k}: ${text}`)
   };
@@ -208,10 +234,20 @@ describe('MIDI router', () => {
     expect(r.handle(noteOn(1, 12))).toBeNull();
     expect(calls).toEqual(['play A']);
   });
+  it('tells the deck when CUE is let go, on the unit and on screen', () => {
+    const { r, calls } = routerWith([mapping('CUE_A', { kind: 'note', channel: 1, number: 1 }, 'button')]);
+    r.handle(noteOn(1, 1));
+    r.handle(noteOff(1, 1));
+    r.press('CUE_B');
+    r.release('CUE_B');
+    r.release('PLAY_B');
+    expect(calls).toEqual(['cue A', 'cue up A', 'cue B', 'cue up B']);
+  });
   it('applies soft takeover to faders (no gain jump)', () => {
     const { r, calls, state } = routerWith([mapping('VOLUME_A', { kind: 'cc', channel: 1, number: 19 }, 'absolute')]);
+    state.decks.A.playing = true;
     state.decks.A.gain = 1;
-    expect(r.handle(cc(1, 19, 0))).toMatch(/pickup/);
+    expect(r.handle(cc(1, 19, 0))).toMatch(/catching up/);
     expect(calls).toEqual([]);
     r.handle(cc(1, 19, 125)); // ~0.98: within threshold
     r.handle(cc(1, 19, 64));
@@ -219,10 +255,11 @@ describe('MIDI router', () => {
   });
   it('cancels automation when the DJ moves the crossfader (manual priority) without a level jump', () => {
     const { r, calls, state } = routerWith([mapping('CROSSFADER', { kind: 'cc', channel: 7, number: 31 }, 'absolute')], { automation: { from: 'A', to: 'B' }, crossfader: 0.4 });
+    state.decks.A.playing = state.decks.B.playing = true;
     const label = r.handle(cc(7, 31, 127));
     expect(calls[0]).toMatch(/^TAKEOVER/);
     expect(state.automation).toBeNull();
-    expect(label).toMatch(/pickup/); // physical fader at 1.0, software held at 0.4: no jump
+    expect(label).toMatch(/catching up/); // physical fader at 1.0, software held at 0.4: no jump
     expect(state.crossfader).toBe(0.4);
   });
   it('takes over when the low EQ of a deck in a transition is moved', () => {
@@ -258,6 +295,58 @@ describe('MIDI router', () => {
     r.handle(noteOff(1, 100));
     r.handle(noteOn(1, 11));
     expect(calls).toEqual(['play A']);
+  });
+  it('reports touches for the on-screen mirror, including releases and controls without a function', () => {
+    const { r, calls, state } = routerWith([
+      mapping('HW_SLIP_A', { kind: 'note', channel: 1, number: 64 }, 'button'),
+      mapping('VOLUME_A', { kind: 'cc', channel: 1, number: 19 }, 'absolute')
+    ]);
+    state.decks.A.playing = true;
+    r.handle(noteOn(1, 64));
+    expect(r.lastTouch).toEqual({ action: 'HW_SLIP_A', pressed: true, value: null, delta: 0 });
+    r.handle(noteOff(1, 64));
+    expect(r.lastTouch?.pressed).toBe(false);
+    r.handle(cc(1, 19, 0)); // waiting for pickup, but the physical position is still known
+    expect(r.lastTouch).toMatchObject({ action: 'VOLUME_A', value: 0 });
+    expect(calls).toEqual([]);
+    r.handle(noteOn(1, 99));
+    expect(r.lastTouch).toBeNull();
+  });
+  it('runs pads and mirror clicks with the same rules', () => {
+    const { r, calls, state } = routerWith([mapping('BEATLOOP4_B', { kind: 'note', channel: 2, number: 40 }, 'button')]);
+    r.handle(noteOn(2, 40));
+    r.press('PADMODE_HOTCUE_A');
+    state.decks.A.playing = true;
+    expect(r.press('LOAD_A')).toMatch(/refused/);
+    expect(r.press('HW_SLIP_A')).toMatch(/no function/);
+    expect(calls.filter((c) => !c.startsWith('notify'))).toEqual(['beatloop B 4', 'padmode A HOT_CUE']);
+  });
+  it('follows the mixer at once on a silent deck, and catches up when a known position meets a deck that starts', () => {
+    const { r, calls, state } = routerWith([
+      mapping('VOLUME_A', { kind: 'cc', channel: 5, number: 17 }, 'absolute'),
+      mapping('TEMPO_A', { kind: 'cc', channel: 1, number: 29 }, 'absolute'),
+      mapping('PLAY_A', { kind: 'note', channel: 1, number: 0 }, 'button')
+    ]);
+    r.handle(cc(5, 17, 0));
+    expect(state.decks.A.gain).toBe(0);
+    state.decks.A.gain = 1; // moved by EchoLive
+    state.decks.A.rate = 1.02; // SYNC
+    expect(r.handle(cc(1, 29, 0))).toMatch(/catching up/); // SYNC is not undone by a slider that sits elsewhere
+    r.handle(noteOn(1, 0));
+    expect(calls).toEqual(['gain A 0.00', 'gain A 0.00', 'play A']);
+  });
+  it('remembers positions while the audio is off and sets them when it comes on', () => {
+    const { r, calls, state } = routerWith([mapping('CROSSFADER', { kind: 'cc', channel: 5, number: 11 }, 'absolute')], { ready: false });
+    expect(r.handle(cc(5, 11, 127))).toMatch(/audio not enabled/);
+    expect(calls).toEqual([]);
+    state.ready = true;
+    r.adopt();
+    expect(state.crossfader).toBe(1);
+  });
+  it('acts once when a CC button repeats its message', () => {
+    const { r, calls } = routerWith([mapping('HEADPHONE_CUE_A', { kind: 'cc', channel: 5, number: 70 }, 'button')]);
+    for (const v of [127, 127, 0, 127]) r.handle(cc(5, 70, v));
+    expect(calls).toEqual(['pfl A', 'pfl A']);
   });
   it('maps EQ values with centre at 0 dB', () => {
     expect(normToDb(0.5, -26, 6)).toBe(0);

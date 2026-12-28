@@ -1,7 +1,7 @@
 // Catalogue of EchoLive actions that a physical control can trigger.
 // `group` decides priority: DJ controls are primary; Cheat Deck actions never replace them.
 
-export type ActionGroup = 'deck' | 'mixer' | 'browse' | 'performance' | 'cheat' | 'system';
+export type ActionGroup = 'deck' | 'mixer' | 'browse' | 'performance' | 'cheat' | 'system' | 'mirror';
 export type ActionShape = 'button' | 'continuous' | 'relative';
 
 export interface ActionDef {
@@ -43,8 +43,62 @@ export const ACTIONS: ActionDef[] = [
   ...perDeck({ key: 'HOTCUE1', name: 'Hot Cue 1', group: 'performance', shape: 'button', priority: 3 }),
   ...perDeck({ key: 'HOTCUE2', name: 'Hot Cue 2', group: 'performance', shape: 'button', priority: 3 }),
   ...perDeck({ key: 'HOTCUE3', name: 'Hot Cue 3', group: 'performance', shape: 'button', priority: 3 }),
+  ...perDeck({ key: 'HOTCUE4', name: 'Hot Cue 4', group: 'performance', shape: 'button', priority: 3 }),
+  ...perDeck({ key: 'PADMODE_HOTCUE', name: 'Pad mode HOT CUE', group: 'performance', shape: 'button', priority: 3 }),
+  ...perDeck({ key: 'PADMODE_BEATLOOP', name: 'Pad mode AUTO BEAT LOOP', group: 'performance', shape: 'button', priority: 3 }),
+  ...perDeck({ key: 'BEATLOOP1', name: 'Auto Beat Loop 1 (pad A)', group: 'performance', shape: 'button', priority: 3 }),
+  ...perDeck({ key: 'BEATLOOP2', name: 'Auto Beat Loop 2 (pad B)', group: 'performance', shape: 'button', priority: 3 }),
+  ...perDeck({ key: 'BEATLOOP4', name: 'Auto Beat Loop 4 (pad C)', group: 'performance', shape: 'button', priority: 3 }),
+  ...perDeck({ key: 'BEATLOOP8', name: 'Auto Beat Loop 8 (pad D)', group: 'performance', shape: 'button', priority: 3 }),
   ...perDeck({ key: 'HEADPHONE_CUE', name: 'Headphone cue (PFL)', group: 'mixer', shape: 'button', priority: 3 }),
   { id: 'LAYER_SHIFT', label: 'Secondary layer (hold)', group: 'system', shape: 'button', priority: 3 },
+  // Mirror only: controls that exist on the XDJ-RX but have no function in EchoLive yet.
+  // They light up in the on-screen mirror when touched, and do nothing else.
+  ...(
+    [
+      ['HW_SEARCH_BACK', 'Track Search back', 'button'],
+      ['HW_SEARCH_FWD', 'Track Search forward', 'button'],
+      ['HW_SCAN_BACK', 'Search back', 'button'],
+      ['HW_SCAN_FWD', 'Search forward', 'button'],
+      ['HW_REV', 'Direction Reverse', 'button'],
+      ['HW_SLIP', 'Slip', 'button'],
+      ['HW_CALL_BACK', 'Cue/Loop Call back', 'button'],
+      ['HW_CALL_FWD', 'Cue/Loop Call forward', 'button'],
+      ['HW_DELETE', 'Cue/Loop Delete', 'button'],
+      ['HW_MEMORY', 'Cue/Loop Memory', 'button'],
+      ['HW_VINYL', 'Jog Mode Vinyl', 'button'],
+      ['HW_VINYL_SPEED', 'Vinyl Speed Adjust', 'continuous'],
+      ['HW_SYNC_MASTER', 'Beat Sync Master', 'button'],
+      ['HW_TEMPO_RANGE', 'Tempo Range', 'button'],
+      ['HW_MASTER_TEMPO', 'Master Tempo', 'button'],
+      ['HW_LOOP_SLICE', 'Pad mode LOOP SLICE', 'button'],
+      ['HW_SHIFT', 'Pad SHIFT', 'button']
+    ] as const
+  ).flatMap(([key, name, shape]) => perDeck({ key, name, group: 'mirror', shape, priority: 3 })),
+  ...(
+    [
+      ['HW_BROWSE', 'Browse button', 'button'],
+      ['HW_TAG_LIST', 'Tag List', 'button'],
+      ['HW_INFO', 'Info', 'button'],
+      ['HW_MENU', 'Menu', 'button'],
+      ['HW_BACK', 'Back', 'button'],
+      ['HW_TAG_TRACK', 'Tag Track / Remove', 'button'],
+      ['HW_FX_NOISE', 'Sound Color FX Noise', 'button'],
+      ['HW_FX_GATE', 'Sound Color FX Gate/Comp', 'button'],
+      ['HW_FX_CRUSH', 'Sound Color FX Crush', 'button'],
+      ['HW_FX_FILTER', 'Sound Color FX Filter', 'button'],
+      ['HW_HP_MIX', 'Headphones Mixing', 'continuous'],
+      ['HW_HP_LEVEL', 'Headphones Level', 'continuous'],
+      ['HW_BEAT_BACK', 'Beat Effects Beat back', 'button'],
+      ['HW_BEAT_FWD', 'Beat Effects Beat forward', 'button'],
+      ['HW_TAP', 'Beat Effects Tap', 'button'],
+      ['HW_FX_SELECT', 'Beat Effects selector', 'continuous'],
+      ['HW_FX_CHANNEL', 'Beat Effects channel selector', 'continuous'],
+      ['HW_FX_TIME', 'Beat Effects Time', 'relative'],
+      ['HW_FX_DEPTH', 'Beat Effects Level/Depth', 'continuous'],
+      ['HW_FX_ON', 'Beat Effects On/Off', 'button']
+    ] as const
+  ).map(([id, label, shape]): ActionDef => ({ id, label, group: 'mirror', shape, priority: 3 })),
   // Cheat Deck
   { id: 'CHEAT_TAKE_OVER', label: 'TAKE OVER', group: 'cheat', shape: 'button', priority: 1, padId: 'TAKE_OVER' },
   { id: 'CHEAT_BUY_TIME', label: 'BUY TIME', group: 'cheat', shape: 'button', priority: 2, padId: 'BUY_TIME' },

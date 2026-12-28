@@ -20,6 +20,7 @@ import type {
   WatchedFolder,
   WaveformData
 } from '@shared/types';
+import type { GenreGuess } from '../analysis/genre';
 
 const now = () => new Date().toISOString();
 
@@ -42,6 +43,9 @@ export function rowToTrack(r: Row): Track {
     artist: String(r.artist ?? ''),
     album: String(r.album ?? ''),
     genre: String(r.genre ?? ''),
+    genreSource: r.genre_source as ValueSource,
+    genreConfidence: num(r.genre_confidence),
+    genreAlternative: (r.genre_alternative as string) ?? null,
     comment: String(r.comment ?? ''),
     bpm: num(r.bpm),
     bpmSource: r.bpm_source as ValueSource,
@@ -240,16 +244,17 @@ export class Repo {
       const productionId = input.productionName ? this.ensureProduction(input.productionName) : null;
       this.db
         .prepare(
-          `INSERT INTO tracks (id, title, artist, album, genre, comment, bpm, bpm_source, musical_key, key_source, duration_sec,
+          `INSERT INTO tracks (id, title, artist, album, genre, genre_source, comment, bpm, bpm_source, musical_key, key_source, duration_sec,
             is_own_production, production_id, version_label, date_added, is_demo, analysis_state)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         .run(
           id,
           input.title,
           input.artist,
           input.album,
-          input.genre,
+          input.genre.trim(),
+          input.genre.trim() ? 'imported' : 'unknown',
           input.comment,
           input.bpm,
           input.bpm ? 'imported' : 'unknown',
@@ -327,8 +332,8 @@ export class Repo {
         vals.push(input.artist);
       }
       if (!manual.includes('genre')) {
-        sets.push('genre = ?');
-        vals.push(input.genre);
+        sets.push('genre = ?', 'genre_source = ?', 'genre_confidence = NULL', 'genre_alternative = NULL', 'genre_checked = NULL');
+        vals.push(input.genre.trim(), input.genre.trim() ? 'imported' : 'unknown');
       }
       this.db.prepare(`UPDATE tracks SET ${sets.join(', ')} WHERE id = ?`).run(...(vals as never[]), trackId);
       this.db.prepare('DELETE FROM waveforms WHERE track_id = ?').run(trackId);
@@ -390,8 +395,13 @@ export class Repo {
       }
       if (patch.album !== undefined) set('album', patch.album);
       if (patch.genre !== undefined) {
-        set('genre', patch.genre);
-        manual.add('genre');
+        const genre = patch.genre.trim();
+        set('genre', genre);
+        set('genre_source', genre ? 'manual' : 'unknown');
+        set('genre_confidence', null);
+        set('genre_alternative', null);
+        if (genre) manual.add('genre');
+        else manual.delete('genre');
       }
       if (patch.comment !== undefined) set('comment', patch.comment);
       if (patch.bpm !== undefined) {
@@ -456,6 +466,17 @@ export class Repo {
     this.db.prepare('UPDATE tracks SET play_count = play_count + 1, last_played_at = ?, heard = 1 WHERE id = ?').run(now(), trackId);
   }
 
+  private recordAnalysis(trackId: string, field: string, value: unknown, confidence: number | null, method: string, version: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO analysis_results (track_id, field, value_json, source, method, analysis_version, confidence, created_at)
+         VALUES (?, ?, ?, 'analyzed', ?, ?, ?, ?)
+         ON CONFLICT(track_id, field) DO UPDATE SET value_json = excluded.value_json, method = excluded.method,
+           analysis_version = excluded.analysis_version, confidence = excluded.confidence, created_at = excluded.created_at`
+      )
+      .run(trackId, field, JSON.stringify(value), method, version, confidence, now());
+  }
+
   /** Analysis writes never override manual values. */
   applyAnalysis(
     trackId: string,
@@ -477,15 +498,7 @@ export class Repo {
       const manual = new Set(this.manualFields(trackId));
       const t = this.getTrack(trackId);
       if (!t) return;
-      const record = (field: string, value: unknown, confidence: number | null) =>
-        this.db
-          .prepare(
-            `INSERT INTO analysis_results (track_id, field, value_json, source, method, analysis_version, confidence, created_at)
-             VALUES (?, ?, ?, 'analyzed', ?, ?, ?, ?)
-             ON CONFLICT(track_id, field) DO UPDATE SET value_json = excluded.value_json, method = excluded.method,
-               analysis_version = excluded.analysis_version, confidence = excluded.confidence, created_at = excluded.created_at`
-          )
-          .run(trackId, field, JSON.stringify(value), result.method, result.version, confidence, now());
+      const record = (field: string, value: unknown, confidence: number | null) => this.recordAnalysis(trackId, field, value, confidence, result.method, result.version);
 
       if (result.bpm) {
         record('bpm', result.bpm.value, result.bpm.confidence);
@@ -536,6 +549,31 @@ export class Repo {
           .run(trackId, result.firstBeatSec, result.bpm.value, now());
       }
     });
+  }
+
+  /** Fills in a genre heard in the audio. A genre from the file or from the user is never replaced. */
+  applyGenre(trackId: string, guess: GenreGuess | null, method: string, version: string): void {
+    transaction(this.db, () => {
+      const t = this.getTrack(trackId);
+      if (!t || !['unknown', 'estimated'].includes(t.genreSource)) return;
+      this.db
+        .prepare('UPDATE tracks SET genre = ?, genre_source = ?, genre_confidence = ?, genre_alternative = ?, genre_checked = ? WHERE id = ?')
+        .run(guess?.genre ?? '', guess ? 'estimated' : 'unknown', guess?.confidence ?? null, guess?.alternative ?? null, version, trackId);
+      this.recordAnalysis(trackId, 'genre', guess?.genre ?? null, guess?.confidence ?? null, method, version);
+    });
+  }
+
+  /** Analysed tracks without a genre that this version of the model has not listened to yet. */
+  tracksNeedingGenre(version: string): string[] {
+    return (
+      this.db
+        .prepare(
+          `SELECT t.id FROM tracks t JOIN audio_files f ON f.track_id = t.id
+           WHERE t.genre_source IN ('unknown','estimated') AND t.genre_checked IS NOT ? AND t.analysis_state = 'done' AND f.status = 'ok'
+           ORDER BY t.date_added DESC`
+        )
+        .all(version) as Row[]
+    ).map((r) => String(r.id));
   }
 
   setAnalysisState(trackId: string, state: Track['analysisState'], error: string | null = null): void {

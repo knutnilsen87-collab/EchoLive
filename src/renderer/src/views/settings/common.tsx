@@ -22,19 +22,19 @@ const READY_STYLE: Record<ReadyState, string> = {
 };
 
 export function ReadyBadge({ state }: { state: ReadyState }) {
-  return <span className={`inline-block shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[9px] tracking-wider ${READY_STYLE[state]}`}>{state}</span>;
+  return <span className={`inline-block shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[12px] tracking-wider ${READY_STYLE[state]}`}>{state}</span>;
 }
 
 const MAP_STYLE: Record<MappingStatus, string> = {
   DOCUMENTED: 'bg-sky-400/10 text-sky-300 border-sky-400/30',
   DETECTED: 'bg-white/5 text-slate-200 border-white/20',
-  LEARNED: 'bg-cyan-400/10 text-cyan-300 border-cyan-400/40',
+  LEARNED: 'bg-[#C9A66B]/10 text-[#C9A66B] border-[#C9A66B]/40',
   VERIFIED: 'bg-emerald-400/15 text-emerald-300 border-emerald-400/40',
   UNSUPPORTED: 'bg-transparent text-slate-500 border-white/10'
 };
 
 export function MapBadge({ status }: { status: MappingStatus }) {
-  return <span className={`inline-block shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[9px] tracking-wider ${MAP_STYLE[status]}`}>{status}</span>;
+  return <span className={`inline-block shrink-0 rounded-md border px-1.5 py-0.5 font-mono text-[12px] tracking-wider ${MAP_STYLE[status]}`}>{status}</span>;
 }
 
 /** Horizontal peak meter, -48..0 dBFS. */
@@ -48,22 +48,22 @@ export function HMeter({ level, label }: { level: number; label: string }) {
       <div className="relative h-2.5 flex-1 overflow-hidden rounded-full bg-white/[0.06]">
         <div className="absolute inset-y-0 left-0 rounded-full transition-[width] duration-75" style={{ width: `${pct}%`, backgroundColor: color, boxShadow: `0 0 8px ${color}` }} />
       </div>
-      <span className="w-14 shrink-0 text-right font-mono text-[10px] text-slate-300">{db <= -100 ? '−∞' : `${db.toFixed(0)} dB`}</span>
+      <span className="w-14 shrink-0 text-right font-mono text-[13px] text-slate-300">{db <= -100 ? '−∞' : `${db.toFixed(0)} dB`}</span>
     </div>
   );
 }
 
 export function Card({ title, right, children, className = '', accent }: { title?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; accent?: 'cyan' | 'magenta' }) {
-  const bar = accent === 'cyan' ? 'before:bg-cyan-400/70' : accent === 'magenta' ? 'before:bg-fuchsia-400/70' : 'before:bg-transparent';
+  const bar = accent === 'cyan' ? 'before:bg-[#C9A66B]/70' : accent === 'magenta' ? 'before:bg-fuchsia-400/70' : 'before:bg-transparent';
   return (
-    <section className={`glass-panel relative overflow-hidden rounded-2xl before:absolute before:left-0 before:top-0 before:h-full before:w-[3px] ${bar} ${className}`}>
+    <section className={`glass-panel relative overflow-hidden rounded-[20px] before:absolute before:left-0 before:top-0 before:h-full before:w-[3px] ${bar} ${className}`}>
       {(title || right) && (
-        <header className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 pb-2 pt-3">
-          <h2 className="font-display text-[13px] tracking-[0.16em] text-white/90">{title}</h2>
+        <header className="flex items-center justify-between gap-2 border-b border-white/[0.05] px-5 pb-3 pt-4">
+          <h2 className="font-display text-[13px] uppercase tracking-[0.14em] text-slate-300">{title}</h2>
           <div className="flex shrink-0 items-center gap-1.5">{right}</div>
         </header>
       )}
-      <div className="space-y-3 p-4 text-[12px] text-slate-200">{children}</div>
+      <div className="space-y-3 p-5 text-[15px] text-slate-200">{children}</div>
     </section>
   );
 }
@@ -72,14 +72,14 @@ export function Card({ title, right, children, className = '', accent }: { title
 export function Action({ children, onClick, disabled, testId, tone = 'cyan', title }: { children: ReactNode; onClick?: () => void; disabled?: boolean; testId?: string; tone?: 'cyan' | 'magenta' | 'neutral' | 'danger'; title?: string }) {
   const t =
     tone === 'cyan'
-      ? 'border-cyan-300/40 bg-cyan-400/10 text-cyan-100 hover:bg-cyan-400/20'
+      ? 'border-[#C9A66B]/40 bg-[#C9A66B]/10 text-[#F3DDA6] hover:bg-[#C9A66B]/20'
       : tone === 'magenta'
         ? 'border-fuchsia-300/40 bg-fuchsia-400/10 text-fuchsia-100 hover:bg-fuchsia-400/20'
         : tone === 'danger'
           ? 'border-red-400/40 bg-red-500/10 text-red-100 hover:bg-red-500/20'
           : 'border-white/15 bg-white/[0.04] text-slate-100 hover:bg-white/[0.08]';
   return (
-    <button data-testid={testId} title={title} onClick={onClick} disabled={disabled} className={`inline-flex min-h-[36px] items-center justify-center gap-2 rounded-xl border px-4 py-2 font-display text-[12px] tracking-[0.14em] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${t}`}>
+    <button data-testid={testId} title={title} onClick={onClick} disabled={disabled} className={`inline-flex min-h-[36px] items-center justify-center gap-2 rounded-xl border px-4 py-2 font-display text-[15px] tracking-[0.02em] transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${t}`}>
       {children}
     </button>
   );
@@ -89,7 +89,7 @@ export function Row({ k, v, mono = true }: { k: string; v: ReactNode; mono?: boo
   return (
     <div className="flex items-baseline gap-3">
       <span className="label w-36 shrink-0">{k}</span>
-      <span className={`min-w-0 break-words ${mono ? 'font-mono text-[11px]' : ''} text-slate-200`}>{v}</span>
+      <span className={`min-w-0 break-words ${mono ? 'font-mono text-[14px]' : ''} text-slate-200`}>{v}</span>
     </div>
   );
 }

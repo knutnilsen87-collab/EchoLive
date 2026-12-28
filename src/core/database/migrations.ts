@@ -241,5 +241,17 @@ CREATE TABLE import_errors (
   created_at TEXT NOT NULL
 );
 `
+  },
+  {
+    version: 2,
+    name: 'genre guessed from sound',
+    // genre_checked holds the model version that last listened to the track, also when it recognised nothing.
+    sql: `
+ALTER TABLE tracks ADD COLUMN genre_source TEXT NOT NULL DEFAULT 'unknown';
+ALTER TABLE tracks ADD COLUMN genre_confidence REAL;
+ALTER TABLE tracks ADD COLUMN genre_alternative TEXT;
+ALTER TABLE tracks ADD COLUMN genre_checked TEXT;
+UPDATE tracks SET genre_source = CASE WHEN manual_fields LIKE '%"genre"%' THEN 'manual' ELSE 'imported' END WHERE trim(genre) != '';
+`
   }
 ];

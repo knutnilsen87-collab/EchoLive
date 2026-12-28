@@ -84,6 +84,17 @@ interface State {
   set<K extends keyof State>(k: K, v: State[K]): void;
 }
 
+/** New users start with help on; after that EchoLive remembers the choice. */
+const ASSIST_KEY = 'echolive.assist';
+function savedAssist(): AssistLevel {
+  try {
+    const v = localStorage.getItem(ASSIST_KEY);
+    return v === 'MANUAL' || v === 'GUIDE' ? v : 'ASSIST';
+  } catch {
+    return 'ASSIST'; // no storage (tests)
+  }
+}
+
 let toastSeq = 0;
 
 export const useStore = create<State>((set, get) => ({
@@ -100,7 +111,7 @@ export const useStore = create<State>((set, get) => ({
   analysis: null,
   view: 'home',
   artistMode: false,
-  assist: 'MANUAL',
+  assist: savedAssist(),
   toasts: [],
   selectedTrackId: null,
   selection: [],
@@ -127,6 +138,8 @@ export const useStore = create<State>((set, get) => ({
     // Silent onboarding: empty library starts at Home; otherwise the last used view.
     const last = (settings.lastView as View) || 'home';
     set({ scan, analysis, ready: true, view: tracks.length ? (last === 'settings' ? 'home' : last) : 'home' });
+    // After the paint, so the first screen never competes with analysis for the disk and CPU.
+    requestAnimationFrame(() => setTimeout(() => void api.uiReady(), 0));
     window.echolive.on('scan-progress', (p) => set({ scan: p as ScanProgress }));
     window.echolive.on('analysis-progress', (p) => set({ analysis: p as AnalysisProgress }));
     window.echolive.on('library-changed', () => {
@@ -182,6 +195,10 @@ export const useStore = create<State>((set, get) => ({
     set({ [k]: v } as Partial<State>);
   }
 }));
+
+useStore.subscribe((s, prev) => {
+  if (s.assist !== prev.assist) localStorage.setItem(ASSIST_KEY, s.assist);
+});
 
 export function errText(err: unknown): string {
   const m = (err as Error)?.message ?? String(err);

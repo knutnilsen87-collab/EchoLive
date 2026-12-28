@@ -93,7 +93,7 @@ export function ReadinessSummary() {
         </div>
         <ShieldCheck className={`h-8 w-8 ${r.liveReady ? 'text-emerald-300' : 'text-slate-500'}`} />
       </div>
-      <div className="mt-3 flex flex-wrap gap-3 font-mono text-[11px]">
+      <div className="mt-3 flex flex-wrap gap-3 font-mono text-[14px]">
         <span className="text-emerald-300">{r.summary.READY} ready</span>
         <span className="text-amber-300">{r.summary.WARNING} warnings</span>
         <span className="text-red-300">{r.summary.BLOCKED} blocked</span>
@@ -110,17 +110,17 @@ export function ReadinessSection() {
     <Card
       title="LIVE READINESS CENTER"
       accent="cyan"
-      right={<span className={`font-display text-[12px] tracking-widest ${r.liveReady ? 'text-emerald-300' : 'text-amber-300'}`}>{r.liveReady ? 'READY FOR LIVE' : 'NOT LIVE-READY'}</span>}
+      right={<span className={`font-display text-[15px] tracking-[0.06em] ${r.liveReady ? 'text-emerald-300' : 'text-amber-300'}`}>{r.liveReady ? 'READY FOR LIVE' : 'NOT LIVE-READY'}</span>}
     >
-      <p className="text-[11px] text-slate-400">
+      <p className="text-[14px] text-slate-400">
         Each line is checked separately. NOT TESTED means the practical check has not been done in this session — EchoLive is only shown as live-ready when nothing is blocked or untested.
       </p>
       <div className="space-y-1.5" data-testid="readiness-list">
         {r.items.map((i) => (
           <div key={i.id} className="flex flex-wrap items-center gap-3 rounded-xl border border-white/[0.05] bg-black/25 px-3 py-2" data-testid={`ready-${i.id}`}>
             <ReadyBadge state={i.state} />
-            <span className="w-56 shrink-0 text-[12px] text-white">{i.label}</span>
-            <span className="min-w-0 flex-1 text-[11px] text-slate-300">{i.detail}</span>
+            <span className="w-56 shrink-0 text-[15px] text-white">{i.label}</span>
+            <span className="min-w-0 flex-1 text-[14px] text-slate-300">{i.detail}</span>
             {i.fix && i.state !== 'READY' && (
               <Btn size="sm" onClick={() => fix(i.fix!.target)}>
                 {i.fix.label}

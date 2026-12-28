@@ -162,6 +162,11 @@ test('full workflow: import → play → search → AutoSet → save → restart
 
   // 11. Prepare → Perform with the same version
   await page.getByTestId('open-in-perform').click();
+  // The XDJ-RX mirror is the default layout; the rest of this workflow uses the Cheat Deck layout.
+  await expect(page.getByTestId('xdjrx-mirror')).toBeVisible();
+  await expect(page.locator('[data-control="PLAY_A"]')).toBeVisible();
+  await shot(page, '05a-perform-xdjrx-1920');
+  await page.getByTestId('layout-decks').click();
   await expect(page.getByTestId('perform-set')).toContainText('E2E Fredag');
   const v = await page.evaluate(async () => {
     const s = (await window.echolive.api.listSets()).find((x) => x.name === 'E2E Fredag')!;
@@ -169,8 +174,7 @@ test('full workflow: import → play → search → AutoSet → save → restart
   });
   expect(v).toBeTruthy();
 
-  // 12. Load first + next, play A, MIX NOW → automation, then TAKE OVER holds levels
-  await page.getByTestId('magic').click(); // LOAD FIRST TRACK
+  // 12. The first track of the set is already on deck A. Load next, play A, MIX NOW → automation, then TAKE OVER holds levels
   await expect(page.getByTestId('deck-A-title')).not.toContainText('Empty');
   await page.getByTestId('deck-A-play').click();
   await expect.poll(async () => page.getByTestId('deck-A-pos').innerText()).not.toBe('0:00');
@@ -250,7 +254,7 @@ test('full workflow: import → play → search → AutoSet → save → restart
   // Display density is persisted and applied.
   await page.getByTestId('settings-nav-overview').click();
   await page.getByTestId('density-comfortable').click();
-  await expect.poll(() => page.evaluate(() => (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom)).toBe('1.1');
+  await expect.poll(() => page.evaluate(() => (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom)).toBe('1.2');
   await page.getByTestId('density-standard').click();
   await expect.poll(() => page.evaluate(() => (document.documentElement.style as CSSStyleDeclaration & { zoom: string }).zoom)).toBe('1');
   await page.getByTestId('settings-nav-backup').click();

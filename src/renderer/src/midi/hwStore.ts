@@ -13,6 +13,10 @@ export interface HwState {
   profileLoaded: boolean;
   /** Hardware browse cursor (browse encoder). */
   browseIndex: number;
+  /** Deck whose list the browse encoder scrolls when each deck has its own list (XDJ-RX mirror), otherwise null. */
+  browseDeck: 'A' | 'B' | null;
+  /** Cursor of the list that is not in use. */
+  parked: Record<'A' | 'B', number>;
   shiftHeld: boolean;
   lastAction: { label: string; t: number; note?: string } | null;
   masterTested: boolean;
@@ -32,6 +36,8 @@ export const useHw = create<HwState>((set) => ({
   profile: defaultXdjRxProfile(),
   profileLoaded: false,
   browseIndex: 0,
+  browseDeck: null,
+  parked: { A: 0, B: 0 },
   shiftHeld: false,
   lastAction: null,
   masterTested: false,
@@ -89,4 +95,18 @@ export function publishBrowseRows(deck: 'A' | 'B', ids: string[]): void {
 }
 export function getBrowseRows(deck: 'A' | 'B'): string[] {
   return browseRows[deck];
+}
+
+let browsed = -Infinity;
+/** The DJ moved the cursor on screen. Suggestions leave it alone for a while after that. */
+export function noteBrowse(): void {
+  browsed = performance.now();
+}
+export const browsedAt = () => browsed;
+
+/** Moves the one selection to deck `d`'s list. Both LOAD buttons load that selection, as on the unit. */
+export function focusList(d: 'A' | 'B', index?: number): void {
+  const s = useHw.getState();
+  const parked = s.browseDeck && s.browseDeck !== d ? { ...s.parked, [s.browseDeck]: s.browseIndex } : s.parked;
+  useHw.setState({ browseDeck: d, parked, browseIndex: index ?? (s.browseDeck === d ? s.browseIndex : parked[d]) });
 }
