@@ -18,7 +18,7 @@ import { hintFor } from '@core/midi/hints';
 import { firstTrack, fitsTogether, syncRate } from '@core/smart/companion';
 import { startAudio } from '../audio/start';
 import { inFocus, isFamiliar } from '../midi/touch';
-import { ensureSession, helpersTick, isLearnt, isRescued, isSpent, moveCrossfader, nextTrackFor, noteMix, toggleBuildUp } from '../perform/helpers';
+import { ensureSession, helpersTick, isLearnt, isRescued, isSpent, manualKnob, moveCrossfader, nextTrackFor, noteMix, toggleBuildUp } from '../perform/helpers';
 import { XdjRxMirror, type MirrorMode } from './XdjRxMirror';
 import { DropZones } from './mirror/DeckList';
 import { SidePanel, useSidePanels } from './mirror/SidePanels';
@@ -840,8 +840,8 @@ function Mixer({ snap, className }: { snap: EngineSnapshot; className: string })
         <RotaryKnob label="TRIM" value={d.trim < 0 ? d.trim / 12 : d.trim / 9} accent={accent} onChange={(v) => engine.setTrim(id, v < 0 ? v * 12 : v * 9)} />
         <RotaryKnob label="HI" value={dbToEq(d.eq.high)} accent={accent} bipolar onChange={(v) => engine.setEq(id, 'high', eqToDb(v))} />
         <RotaryKnob label="MID" value={dbToEq(d.eq.mid)} accent={accent} bipolar onChange={(v) => engine.setEq(id, 'mid', eqToDb(v))} />
-        <RotaryKnob label="LOW" value={dbToEq(d.eq.low)} accent={accent} bipolar onChange={(v) => engine.setEq(id, 'low', eqToDb(v))} />
-        <RotaryKnob label="FILTER" value={d.filter} accent={accent} bipolar onChange={(v) => engine.setFilter(id, v)} />
+        <RotaryKnob label="LOW" value={dbToEq(d.eq.low)} accent={accent} bipolar onChange={(v) => { manualKnob(id, 'low'); engine.setEq(id, 'low', eqToDb(v)); }} />
+        <RotaryKnob label="FILTER" value={d.filter} accent={accent} bipolar onChange={(v) => { manualKnob(id, 'filter'); engine.setFilter(id, v); }} />
         <div className="flex items-end gap-1.5 h-20">
           <LedVuMeter level={d.level} heightClass="h-20" />
           <input

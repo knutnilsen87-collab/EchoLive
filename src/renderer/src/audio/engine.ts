@@ -13,6 +13,7 @@
 
 import { NO_FX, presetFx, type TransitionFx, type TransitionPlan } from '@shared/types';
 import { buildUpLength } from '@core/smart/coach';
+import { giveBack, stepTowards } from '@core/smart/giveBack';
 import { planCueRouting, type CueMode } from '@core/hardware/routing';
 
 export type DeckId = 'A' | 'B';
@@ -96,6 +97,30 @@ const EQ_KILL_DB = -26;
 
 function dbToGain(db: number): number {
   return Math.pow(10, db / 20);
+}
+
+/** Where the DJ had the controls that EchoLive has moved. Only moved controls are listed. */
+interface Borrowed {
+  low?: number;
+  filter?: number;
+  gain?: number;
+  /** Both decks have been heard together since. */
+  mixed: boolean;
+  /** Context time since when they are not heard together. */
+  aloneSince: number | null;
+}
+
+const GIVE_BACK_TICK = 0.05;
+/** A full turn back to normal takes this long on a deck people hear. */
+const GIVE_BACK_SEC = 2;
+
+/** Cutoff that leaves the whole track through, per filter type. */
+const OPEN_HZ = { highpass: 10, lowpass: 22000 };
+
+/** Position of the filter knob (-1..1) that matches what the filter does right now. */
+function filterPosition(n: BiquadFilterNode): number {
+  const f = n.frequency.value;
+  return n.type === 'highpass' ? Math.min(1, Math.pow(Math.max(0, f - 20) / 6000, 1 / 2.2)) : Math.min(0, Math.pow(Math.min(1, f / 20000), 1 / 2.5) - 1);
 }
 
 class Deck {
@@ -370,6 +395,10 @@ export class AudioEngine {
   private listeners = new Set<() => void>();
   private meterBuf = new Float32Array(1024);
   private buildUp: { deck: DeckId; timer: number; ending: boolean } | null = null;
+  private borrowed: Record<DeckId, Borrowed | null> = { A: null, B: null };
+  private giveBackTimer: number | null = null;
+  /** The smart crossfader is moving controls right now. */
+  private assisting = false;
   private loopTimers: Record<DeckId, number | null> = { A: null, B: null };
   // headphone cue
   private cueBus!: GainNode;
@@ -719,6 +748,7 @@ export class AudioEngine {
   setDeckGain(deck: DeckId, v: number): void {
     const d = this.decks?.[deck];
     if (!d || !this.ctx) return;
+    this.keep(deck, 'gain');
     d.gainValue = Math.max(0, Math.min(1, v));
     d.fader.gain.cancelScheduledValues(this.ctx.currentTime);
     d.fader.gain.setTargetAtTime(d.gainValue, this.ctx.currentTime, 0.01);
@@ -737,31 +767,147 @@ export class AudioEngine {
     const d = this.decks?.[deck];
     if (!d || !this.ctx) return;
     if (this.automation && band === 'low' && (this.automation.from === deck || this.automation.to === deck)) return; // owned by automation
-    d.eqDb[band] = Math.max(EQ_KILL_DB, Math.min(6, db));
-    const node = d[band];
-    node.gain.cancelScheduledValues(this.ctx.currentTime);
-    node.gain.setTargetAtTime(d.eqDb[band], this.ctx.currentTime, 0.01);
+    if (band === 'low') this.keep(deck, 'low');
+    this.applyEq(d, band, db, 0.01);
     this.emit();
+  }
+
+  /** `tc` 0 sets it at once. Needed on a silent deck: its audio nodes sleep, and would glide only when it plays again. */
+  private applyEq(d: Deck, band: 'low' | 'mid' | 'high', db: number, tc: number): void {
+    const now = this.ctx!.currentTime;
+    d.eqDb[band] = Math.max(EQ_KILL_DB, Math.min(6, db));
+    d[band].gain.cancelScheduledValues(now);
+    if (tc > 0) d[band].gain.setTargetAtTime(d.eqDb[band], now, tc);
+    else d[band].gain.setValueAtTime(d.eqDb[band], now);
   }
 
   setFilter(deck: DeckId, v: number): void {
     const d = this.decks?.[deck];
     if (!d || !this.ctx) return;
+    this.keep(deck, 'filter');
+    // A filter the DJ grabs during a transition is theirs: the sweep stops there.
+    if (this.automation) d.filterNode.frequency.cancelAndHoldAtTime(this.ctx.currentTime);
+    this.applyFilter(d, v);
+    this.emit();
+  }
+
+  private applyFilter(d: Deck, v: number, tc = 0.02): void {
     d.filterValue = Math.max(-1, Math.min(1, v));
-    const now = this.ctx.currentTime;
+    const now = this.ctx!.currentTime;
     const f = d.filterNode;
-    if (d.filterValue < -0.03) {
-      f.type = 'lowpass';
-      f.frequency.setTargetAtTime(Math.max(150, 20000 * Math.pow(1 + d.filterValue, 2.5)), now, 0.02);
-      f.Q.setTargetAtTime(1.2, now, 0.02);
-    } else if (d.filterValue > 0.03) {
-      f.type = 'highpass';
-      f.frequency.setTargetAtTime(20 + Math.pow(d.filterValue, 2.2) * 6000, now, 0.02);
-      f.Q.setTargetAtTime(1.2, now, 0.02);
+    const x = d.filterValue;
+    const open = Math.abs(x) <= 0.03;
+    // In the middle the filter keeps its type and just opens: changing type with a closed cutoff would click.
+    const type = open ? (f.type as 'lowpass' | 'highpass') : x > 0 ? 'highpass' : 'lowpass';
+    if (f.type !== type) {
+      f.type = type;
+      f.frequency.cancelScheduledValues(now);
+      f.frequency.setValueAtTime(OPEN_HZ[type], now);
+    }
+    const hz = open ? OPEN_HZ[type] : x > 0 ? 20 + Math.pow(x, 2.2) * 6000 : Math.max(150, 20000 * Math.pow(1 + x, 2.5));
+    const q = open ? 0.7 : 1.2;
+    if (tc > 0) {
+      f.frequency.setTargetAtTime(hz, now, tc);
+      f.Q.setTargetAtTime(q, now, tc);
     } else {
-      f.type = 'lowpass';
-      f.frequency.setTargetAtTime(22000, now, 0.02);
-      f.Q.setTargetAtTime(0.7, now, 0.02);
+      for (const p of [f.frequency, f.Q]) p.cancelScheduledValues(now);
+      f.frequency.setValueAtTime(hz, now);
+      f.Q.setValueAtTime(q, now);
+    }
+  }
+
+  // ---------------------------------------------------------------- giving controls back after help
+
+  /** The DJ set this control by hand: it stays where they put it. */
+  private keep(deck: DeckId, c: 'low' | 'filter' | 'gain'): void {
+    const b = this.borrowed[deck];
+    if (b) delete b[c];
+  }
+
+  /** Bass and filter as the DJ has them, also while EchoLive has moved them. */
+  home(deck: DeckId): { low: number; filter: number } {
+    const d = this.decks[deck];
+    const b = this.borrowed[deck];
+    return { low: b?.low ?? d.eqDb.low, filter: b?.filter ?? d.filterValue };
+  }
+
+  /** Remembers the DJ's own settings before EchoLive changes them. They return when the mix is over. */
+  private borrow(deck: DeckId, home: Pick<Borrowed, 'low' | 'filter' | 'gain'>, mixed: boolean): void {
+    const b = (this.borrowed[deck] ??= { mixed, aloneSince: null });
+    b.low ??= home.low;
+    b.filter ??= home.filter;
+    b.gain ??= home.gain;
+    b.mixed ||= mixed;
+    this.giveBackTimer ??= window.setInterval(() => this.giveBackTick(), GIVE_BACK_TICK * 1000);
+  }
+
+  /** Smart crossfader: moves bass or filter for the DJ until endAssist(). */
+  assistMove(deck: DeckId, c: 'low' | 'filter', v: number): void {
+    const d = this.decks?.[deck];
+    if (!d || !this.ctx || this.automation) return;
+    this.assisting = true;
+    this.borrow(deck, { [c]: this.home(deck)[c] }, true);
+    if (c === 'low') this.applyEq(d, 'low', v, 0.03);
+    else this.applyFilter(d, v);
+    this.emit();
+  }
+
+  endAssist(): void {
+    this.assisting = false;
+  }
+
+  /** Stops automation on a deck without a jump: the controls take over the values that are heard now. */
+  private hold(d: Deck, mixed: boolean): void {
+    const now = this.ctx!.currentTime;
+    const home = this.home(d.id);
+    const gain = d.gainValue;
+    for (const p of [d.low.gain, d.fader.gain, d.filterNode.frequency]) p.cancelAndHoldAtTime(now);
+    d.eqDb.low = Math.max(EQ_KILL_DB, Math.min(6, d.low.gain.value));
+    d.gainValue = Math.max(0, Math.min(1, d.fader.gain.value));
+    this.applyFilter(d, filterPosition(d.filterNode));
+    this.borrow(d.id, { ...home, gain }, mixed);
+  }
+
+  /** Puts everything EchoLive has moved back: at once where nobody hears it, slowly on the deck that is on air. */
+  private giveBackTick(): void {
+    if (!this.ctx || this.automation || this.assisting) return;
+    const now = this.ctx.currentTime;
+    const state = (d: Deck) => {
+      const x = d.id === 'A' ? Math.cos((this.crossfader * Math.PI) / 2) : Math.sin((this.crossfader * Math.PI) / 2);
+      const playing = d.playing && !d.previewing;
+      return { playing, heard: playing && d.gainValue * x > 0.05 };
+    };
+    const st = { A: state(this.decks.A), B: state(this.decks.B) };
+    const together = st.A.heard && st.B.heard;
+    for (const id of ['A', 'B'] as DeckId[]) {
+      const b = this.borrowed[id];
+      if (!b) continue;
+      if (together) b.mixed = true;
+      b.aloneSince = together ? null : (b.aloneSince ?? now);
+      const how = giveBack(st[id], st[id === 'A' ? 'B' : 'A'], b.mixed, b.aloneSince === null ? 0 : now - b.aloneSince);
+      if (how === 'wait') continue;
+      const d = this.decks[id];
+      const share = how === 'now' ? Infinity : GIVE_BACK_TICK / GIVE_BACK_SEC;
+      if (b.low !== undefined) {
+        this.applyEq(d, 'low', stepTowards(d.eqDb.low, b.low, -EQ_KILL_DB * share), how === 'now' ? 0 : 0.03);
+        if (d.eqDb.low === b.low) delete b.low;
+      }
+      if (b.filter !== undefined) {
+        this.applyFilter(d, stepTowards(d.filterValue, b.filter, share), how === 'now' ? 0 : 0.02);
+        if (d.filterValue === b.filter) delete b.filter;
+      }
+      // Volume never rises by itself on a deck that plays.
+      if (b.gain !== undefined && (!d.playing || Math.abs(b.gain - d.gainValue) < 0.005)) {
+        d.gainValue = b.gain;
+        d.fader.gain.cancelScheduledValues(now);
+        d.fader.gain.setValueAtTime(b.gain, now);
+        delete b.gain;
+      }
+      if (b.low === undefined && b.filter === undefined && b.gain === undefined) this.borrowed[id] = null;
+    }
+    if (!this.borrowed.A && !this.borrowed.B && this.giveBackTimer !== null) {
+      window.clearInterval(this.giveBackTimer);
+      this.giveBackTimer = null;
     }
     this.emit();
   }
@@ -980,6 +1126,8 @@ export class AudioEngine {
     const id = ++this.automationSeq;
 
     // incoming deck: full channel fader, start at its in-point exactly at t0
+    this.endAssist();
+    this.keep(to, 'gain');
     B.gainValue = Math.max(B.gainValue, 0.9);
     B.fader.gain.setValueAtTime(B.gainValue, ctx.currentTime);
     if (!A.gainValue) A.gainValue = 0.9;
@@ -1011,27 +1159,26 @@ export class AudioEngine {
       B.low.gain.setValueAtTime(EQ_KILL_DB, ctx.currentTime);
       B.low.gain.setValueAtTime(EQ_KILL_DB, ts);
       const swap = plan.template === 'bass_drop' ? 0.02 : 0.12;
-      B.low.gain.linearRampToValueAtTime(B.eqDb.low, ts + swap);
+      B.low.gain.linearRampToValueAtTime(this.home(to).low, ts + swap);
       A.low.gain.cancelScheduledValues(ctx.currentTime);
       A.low.gain.setValueAtTime(A.eqDb.low, ts);
       A.low.gain.linearRampToValueAtTime(EQ_KILL_DB, ts + swap);
     }
     this.scheduleFx(A, B, plan.fx ?? presetFx(plan.template), t0, dur, plan.beatSec ?? null);
     this.automation = { id, kind: 'transition', label, startCtx: t0, endCtx: t1, from, to, template: plan.template };
-    // completion: stop outgoing deck, restore its EQ, crossfader now belongs to `to`
+    // completion: stop outgoing deck, give the DJ's settings back, crossfader now belongs to `to`
     const ms = (t1 - ctx.currentTime) * 1000 + 120;
     this.automationTimers.push(
       window.setTimeout(() => {
         if (this.automation?.id !== id) return;
         this.crossfader = x1;
         A.pause();
-        this.resetFx(A, B);
-        A.low.gain.cancelScheduledValues(ctx.currentTime);
-        A.low.gain.setValueAtTime(A.eqDb.low, ctx.currentTime);
-        B.low.gain.cancelScheduledValues(ctx.currentTime);
-        B.low.gain.setValueAtTime(B.eqDb.low, ctx.currentTime);
+        this.stopFx(A, B);
+        this.hold(A, true);
+        this.hold(B, true);
         this.automation = null;
         this.clearTimers();
+        this.giveBackTick();
         this.emit();
       }, ms)
     );
@@ -1053,10 +1200,15 @@ export class AudioEngine {
       fn.type = f.outFilter;
       fn.Q.setValueAtTime(1.1, now);
       if (f.outFilter === 'highpass') {
-        fn.frequency.setValueAtTime(20, t0);
+        // Open until the transition starts; an unset cutoff would mute the track while it waits for the bar.
+        const open = A.filterValue > 0.03 ? fn.frequency.value : 20;
+        fn.frequency.setValueAtTime(open, now);
+        fn.frequency.setValueAtTime(open, t0);
         fn.frequency.exponentialRampToValueAtTime(200 + 2800 * depth(f.outFilterAmount), t1);
       } else {
-        fn.frequency.setValueAtTime(22000, t0);
+        const open = A.filterValue < -0.03 ? fn.frequency.value : 22000;
+        fn.frequency.setValueAtTime(open, now);
+        fn.frequency.setValueAtTime(open, t0);
         fn.frequency.exponentialRampToValueAtTime(Math.max(180, 22000 * Math.pow(1 - depth(f.outFilterAmount), 2.5)), t1);
       }
     }
@@ -1097,14 +1249,12 @@ export class AudioEngine {
     }
   }
 
-  /** Puts filters, echo and playback rate back to the DJ's manual settings after a transition or TAKE OVER. */
-  private resetFx(...decks: Deck[]): void {
+  /** Ends echo and brake after a transition or TAKE OVER. */
+  private stopFx(...decks: Deck[]): void {
     const ctx = this.ctx;
     if (!ctx) return;
     const now = ctx.currentTime;
     for (const d of decks) {
-      d.filterNode.frequency.cancelScheduledValues(now);
-      d.filterNode.Q.cancelScheduledValues(now);
       d.echoSend.gain.cancelScheduledValues(now);
       d.echoSend.gain.setValueAtTime(d.echoSend.gain.value, now);
       d.echoSend.gain.linearRampToValueAtTime(0, now + 0.05);
@@ -1112,7 +1262,6 @@ export class AudioEngine {
         d.source.playbackRate.cancelScheduledValues(now);
         d.source.playbackRate.setValueAtTime(d.rate, now);
       }
-      this.setFilter(d.id, d.filterValue);
     }
   }
 
@@ -1128,22 +1277,22 @@ export class AudioEngine {
     d.fader.gain.cancelScheduledValues(ctx.currentTime);
     d.fader.gain.setValueAtTime(d.gainValue, t0);
     d.fader.gain.linearRampToValueAtTime(0, t1);
+    this.endAssist();
+    const from = d.filterValue < -0.03 ? d.filterNode.frequency.value : 20000;
     d.filterNode.type = 'lowpass';
     d.filterNode.frequency.cancelScheduledValues(ctx.currentTime);
-    d.filterNode.frequency.setValueAtTime(Math.min(20000, d.filterNode.frequency.value), t0);
+    d.filterNode.frequency.setValueAtTime(from, ctx.currentTime);
+    d.filterNode.frequency.setValueAtTime(from, t0);
     d.filterNode.frequency.exponentialRampToValueAtTime(180, t1);
     this.automation = { id, kind: 'fade_out', label, startCtx: t0, endCtx: t1, from: deck, to: deck, template: 'equal_power' };
     this.automationTimers.push(
       window.setTimeout(() => {
         if (this.automation?.id !== id) return;
         d.pause();
-        d.fader.gain.cancelScheduledValues(ctx.currentTime);
-        d.fader.gain.setValueAtTime(d.gainValue, ctx.currentTime);
-        d.filterValue = 0;
-        d.filterNode.frequency.cancelScheduledValues(ctx.currentTime);
-        d.filterNode.frequency.setValueAtTime(22000, ctx.currentTime);
+        this.hold(d, false);
         this.automation = null;
         this.clearTimers();
+        this.giveBackTick();
         this.emit();
       }, seconds * 1000 + 120)
     );
@@ -1157,6 +1306,8 @@ export class AudioEngine {
     const now = this.ctx.currentTime;
     const A = this.decks[from];
     const B = this.decks[to];
+    this.borrow(from, { low: this.home(from).low }, false);
+    this.keep(to, 'low');
     A.low.gain.cancelScheduledValues(now);
     A.low.gain.setValueAtTime(A.low.gain.value, now);
     A.low.gain.linearRampToValueAtTime(EQ_KILL_DB, now + seconds);
@@ -1182,6 +1333,7 @@ export class AudioEngine {
   /**
    * TAKE OVER: cancels active and pending automation, holding every automated parameter at its current
    * audible value. Manual controls are re-synced to those values so the next move starts from there.
+   * Bass and filter go back to the DJ's own settings when the two tracks no longer play together.
    * Cancelled automation never restarts by itself. Active loops are kept (the DJ chooses the exit).
    */
   takeOver(): { cancelled: boolean; crossfader: number } {
@@ -1200,19 +1352,11 @@ export class AudioEngine {
       const x1 = a.to === 'B' ? 1 : 0;
       const x0 = this.crossfader;
       const x = now < a.startCtx ? x0 : x0 + (x1 - x0) * p;
-      for (const d of [this.decks.A, this.decks.B]) {
-        d.xfade.gain.cancelAndHoldAtTime(now);
-        d.low.gain.cancelAndHoldAtTime(now);
-        d.fader.gain.cancelAndHoldAtTime(now);
-        d.filterNode.frequency.cancelAndHoldAtTime(now);
-      }
-      // Transition effects (filter sweeps, echo, brake) stop; the DJ's own filter settings return.
-      if (a.kind === 'transition') this.resetFx(this.decks.A, this.decks.B);
-      // The channel fader of a fading deck stays where it is; record it so manual moves start there.
-      for (const d of [this.decks.A, this.decks.B]) d.gainValue = Math.max(0, Math.min(1, d.fader.gain.value));
+      for (const d of [this.decks.A, this.decks.B]) d.xfade.gain.cancelAndHoldAtTime(now);
+      // Echo and brake stop. Bass, filter and volume stay as they sound now and go back once the mix is over.
+      if (a.kind === 'transition') this.stopFx(this.decks[a.from], this.decks[a.to]);
+      for (const id of new Set([a.from, a.to])) this.hold(this.decks[id], a.kind === 'transition');
       this.crossfader = a.kind === 'fade_out' ? x0 : x;
-      // Sync manual EQ state to held values (rounded), so later moves are smooth.
-      for (const d of [this.decks.A, this.decks.B]) d.eqDb.low = Math.max(EQ_KILL_DB, Math.min(6, d.low.gain.value));
     }
     if (this.buildUp) {
       // A stutter of half a beat is nothing to hold on to: let the track play.
@@ -1271,8 +1415,7 @@ export class AudioEngine {
         const d = this.decks[id];
         decks[id].eq.low = Math.max(EQ_KILL_DB, Math.min(6, d.low.gain.value));
         decks[id].gain = Math.max(0, Math.min(1, d.fader.gain.value));
-        const f = d.filterNode.frequency.value;
-        decks[id].filter = d.filterNode.type === 'highpass' ? Math.min(1, Math.pow(Math.max(0, f - 20) / 6000, 1 / 2.2)) : Math.min(0, Math.pow(Math.min(1, f / 20000), 1 / 2.5) - 1);
+        decks[id].filter = filterPosition(d.filterNode);
       }
     }
     if (this.automation && this.automation.kind === 'transition' && this.ctx && this.ctx.currentTime >= this.automation.startCtx) {

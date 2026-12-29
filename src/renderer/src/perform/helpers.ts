@@ -62,32 +62,31 @@ interface Blend {
   doneAt: number | null;
 }
 let blend: Blend | null = null;
+let blendTimer = 0;
 
 function shape(b: Blend, s: BlendShape): void {
   const inn = other(b.out);
-  if (!b.manual.has('outLow')) engine.setEq(b.out, 'low', s.outLow);
-  if (!b.manual.has('inLow')) engine.setEq(inn, 'low', s.inLow);
-  if (!b.manual.has('outFilter')) engine.setFilter(b.out, s.outFilter);
+  if (!b.manual.has('outLow')) engine.assistMove(b.out, 'low', s.outLow);
+  if (!b.manual.has('inLow')) engine.assistMove(inn, 'low', s.inLow);
+  if (!b.manual.has('outFilter')) engine.assistMove(b.out, 'filter', s.outFilter);
 }
 
 /** Every manual crossfader move goes through here, from the screen and from the controller. */
 export function moveCrossfader(x: number): void {
   engine.setCrossfader(x);
   const s = engine.snapshot();
-  if (!on() || s.automation) {
-    blend = null;
-    return;
-  }
+  if (!on() || s.automation) return endBlend();
+  if (blend && !(s.decks.A.playing && s.decks.B.playing)) endBlend();
   if (!blend) {
     if (!s.decks.A.playing || !s.decks.B.playing) return;
     const out = usePerform.getState().liveDeck;
-    blend = { out, base: { outLow: s.decks[out].eq.low, inLow: s.decks[other(out)].eq.low, outFilter: s.decks[out].filter }, manual: new Set(), doneAt: null };
+    blend = { out, base: { outLow: engine.home(out).low, inLow: engine.home(other(out)).low, outFilter: engine.home(out).filter }, manual: new Set(), doneAt: null };
+    blendTimer = window.setInterval(watchBlend, 100);
   }
   const t = blend.out === 'A' ? s.crossfader : 1 - s.crossfader;
   if (t <= 0.02) {
     shape(blend, blend.base);
-    blend = null;
-    return;
+    return endBlend();
   }
   shape(blend, smartBlend(t, blend.base));
   blend.doneAt = t >= 0.98 ? (blend.doneAt ?? performance.now()) : null;
@@ -100,8 +99,22 @@ export function manualKnob(d: DeckId, knob: 'low' | 'filter'): void {
   else if (d === blend.out) blend.manual.add('outFilter');
 }
 
+/** Ends the help. The engine then puts bass and filter back where the DJ had them. */
 export function endBlend(): void {
   blend = null;
+  window.clearInterval(blendTimer);
+  engine.endAssist();
+}
+
+/** Runs during a blend, whatever page is open, so that no knob is left off its normal position. */
+function watchBlend(): void {
+  if (!blend) return;
+  const s = engine.snapshot();
+  if (!on() || s.automation || !s.decks.A.playing || !s.decks.B.playing) return endBlend();
+  if (!blend.doneAt || performance.now() - blend.doneAt <= 1500) return;
+  const { out } = blend;
+  endBlend();
+  if (!engine.deckAudible(out)) void engine.togglePlay(out); // the old track is silent: stop it
 }
 
 // ------------------------------------------------------------------ quantize
@@ -231,14 +244,6 @@ export function isRescued(d: DeckId): boolean {
 export function helpersTick(): void {
   const s = engine.snapshot();
   const p = usePerform.getState();
-  if (blend && (s.automation || !on())) blend = null;
-  if (blend?.doneAt && performance.now() - blend.doneAt > 1500) {
-    // The old track is silent: stop it and give its knobs back.
-    const b = blend;
-    blend = null;
-    if (s.decks[b.out].playing && !engine.deckAudible(b.out)) void engine.togglePlay(b.out);
-    shape(b, b.base);
-  }
   if (!on() || s.automation || p.assistArmed) return;
   const live = s.decks[p.liveDeck];
   if (!live.playing || live.previewing || live.loop || s.decks[other(p.liveDeck)].playing || rescued === live.trackId) {

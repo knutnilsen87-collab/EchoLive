@@ -111,6 +111,7 @@ BUY TIME, TAKE OVER, SAVE ME, PERFECT BLEND, NEXT BEST, MIX NOW, SHOWTIME, MAGIC
 - **Assist** (standard for nye brukere): som Guide, og i tillegg smart crossfader, quantize, auto-gain, auto-rescue og «Mix over».
 - Fysiske fadere og knotter flytter seg ikke. Når EchoLive har flyttet en kontroll, må den fysiske kontrollen innom verdien på skjermen før den tar over (soft takeover), så lyden hopper ikke.
 - Rører DJ-en LOW eller COLOR under en overgang med smart crossfader, er den kontrollen manuell resten av overgangen.
+- Bass, filter, ekko og brems som EchoLive bruker i en overgang, settes tilbake av seg selv når overgangen er over, også etter TAKE OVER. På en stoppet deck skjer det straks, på låta som spiller glir de tilbake på inntil 2 sekunder. Spiller begge låtene fortsatt sammen, venter EchoLive. En kontroll DJ-en selv har rørt, blir stående. Volum heves aldri av seg selv mens decken spiller. EchoLive kan ikke vri de fysiske knappene på enheten.
 - Master Tempo (låst toneart) finnes ikke i lydmotoren ennå: tempo endrer fortsatt tonehøyden.
 - Alt over er testet med simulert MIDI, ikke bekreftet på en fysisk XDJ-RX.
 
