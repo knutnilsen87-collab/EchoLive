@@ -20,6 +20,7 @@
 /rekordbox/
 node_modules/
 dist/
+dist-*/
 build/
 target/
 .vs/
@@ -27,3 +28,15 @@ target/
 *.log
 Thumbs.db
 .DS_Store
+out/
+release/
+releases/
+.vite/
+test-results/
+playwright-report/
+tests/e2e/screenshots/*.png
+!docs/screenshots/*.png
+coverage/
+*.sqlite-wal
+*.sqlite-shm
+*.tsbuildinfo
